@@ -642,8 +642,12 @@ struct VectorContinuousCallback
     affect!::Callable
     len::Int
     initialize::Callable
-    Base.@nospecializeinfer VectorContinuousCallback(@nospecialize(c), @nospecialize(a), len::Integer; @nospecialize(initialize = no_initialize)) =
-        len >= 1 ? new(c, _affect(a), Int(len), initialize) : throw(ArgumentError("VectorContinuousCallback: len is at least 1"))
+    # (the count bounded by Base's `IntegerLike`, traits §10.1: `Int(len)` is its operation, so the count is an `Int`
+    # for every member, W-192 FT-T2; an `Integer` is an open abstract type, whose `Int` a type under it may not have)
+    Base.@nospecializeinfer function VectorContinuousCallback(@nospecialize(c), @nospecialize(a), len::IntegerLike; @nospecialize(initialize = no_initialize))
+        n = Int(len)
+        return n >= 1 ? new(c, _affect(a), n, initialize) : throw(ArgumentError("VectorContinuousCallback: len is at least 1"))
+    end
 end
 "A callback's `initialize` that does nothing (the default)."
 no_initialize(u, t, integ) = nothing
