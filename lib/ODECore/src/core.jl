@@ -983,29 +983,30 @@ end
     sol(τ, idx)
     sol(τs::AbstractVector; idxs = nothing)
 
-The solution at `τ` (`at`), or the values `idxs` select there (SciML's `sol(t; idxs)`): a state's index (`Int`), a
+The solution at the time `τ::Float64` (`at`; the core's API takes time at `Float64`, a plain layer converts other
+reals: W-192 FT-T2), or the values `idxs` select there (SciML's `sol(t; idxs)`): a state's index (`Int`), a
 name (`Symbol`, through the problem's names), a vector of them, or an index of the system's own type
 (`IndexProvider{I}`, open issue 118: a state variable, a parameter or an observed value, read by `getu` at the
 state at `τ` and the parameters in force there). At several times: a `DiffEqArray` of the states without `idxs`,
 else the vector of the values.
 """
-(s::ODESolution)(τ::Real; idxs = nothing) = idxs === nothing ? at(s, Float64(τ)) : s(τ, idxs)
-(s::ODESolution)(τs::AbstractVector{<:Real}; idxs = nothing) =
-    idxs === nothing ? DiffEqArray([at(s, Float64(τ)) for τ in τs], τs) : _values_at(s, τs, idxs)
-(s::ODESolution)(τ::Real, i::Int) = at(s, Float64(τ))[i]
-function (s::ODESolution)(τ::Real, sym::Symbol)
+(s::ODESolution)(τ::Float64; idxs = nothing) = idxs === nothing ? at(s, τ) : s(τ, idxs)
+(s::ODESolution)(τs::AbstractVector{Float64}; idxs = nothing) =
+    idxs === nothing ? DiffEqArray([at(s, τ) for τ in τs], τs) : _values_at(s, τs, idxs)
+(s::ODESolution)(τ::Float64, i::Int) = at(s, τ)[i]
+function (s::ODESolution)(τ::Float64, sym::Symbol)
     i = variable_index(s, sym)
     i === nothing && throw(ArgumentError("no state variable named :$sym"))
-    return at(s, Float64(τ))[i]
+    return at(s, τ)[i]
 end
-(s::ODESolution)(τ::Real, idxs::AbstractVector) = _plain(idxs) ? [s(τ, i) for i in idxs] : _value_at(getu(s, idxs), s, Float64(τ))
-(s::ODESolution)(τ::Real, idx) = _value_at(getu(s, idx), s, Float64(τ))
+(s::ODESolution)(τ::Float64, idxs::AbstractVector) = _plain(idxs) ? [s(τ, i) for i in idxs] : _value_at(getu(s, idxs), s, τ)
+(s::ODESolution)(τ::Float64, idx) = _value_at(getu(s, idx), s, τ)
 "Whether `idxs` are positions and names only (read without the system's getters)."
 _plain(idx) = idx isa Union{Int,Symbol} || (idx isa AbstractVector && all(i -> i isa Union{Int,Symbol}, idx))
 "The value a getter reads at `τ`: at the state there and the parameters in force there."
 _value_at(g::Getter, s::ODESolution, τ::Float64) = g(at(s, τ), parameters_at(s, τ), τ)
 _values_at(s::ODESolution, τs, idx) = _plain(idx) ? [s(τ, idx) for τ in τs] :
-    (g = getu(s, idx); [_value_at(g, s, Float64(τ)) for τ in τs])   # one getter for every time
+    (g = getu(s, idx); [_value_at(g, s, τ) for τ in τs])   # one getter for every time
 
 # --- symbolic access (move 4, E-160): the solution's names are its problem's ---------------------------------
 # the operations on the kept names themselves
@@ -1022,10 +1023,10 @@ end
 The parameters in force at `τ`: the last values saved at or before `τ` (`save_discretes!` in a callback; the
 problem's at the start), or the problem's parameters where no callback could change them.
 """
-function parameters_at(s::ODESolution{T,P}, τ::Real) where {T,P}
+function parameters_at(s::ODESolution{T,P}, τ::Float64) where {T,P}
     pt = getfield(s, :pt)
     isempty(pt) && return getfield(s, :prob).p
-    k = searchsortedlast(pt, Float64(τ))
+    k = searchsortedlast(pt, τ)
     return getfield(s, :pu)[max(k, 1)]
 end
 # a solution's values: its final state, and its problem's parameters
@@ -1436,7 +1437,7 @@ steps until `integ.t` reaches `integ.t + dt`, exactly when `stop_at_tdt` (a time
 the span, or once terminated, it does nothing.
 """
 step!(i::ParamIntegrator) = (_advance!(i); nothing)
-function step!(i::ParamIntegrator{U,T}, dt::Real, stop_at_tdt::Bool = false) where {U,T}
+function step!(i::ParamIntegrator{U,T}, dt::Float64, stop_at_tdt::Bool = false) where {U,T}
     dt > 0 || throw(ArgumentError("step!: dt must be positive, got $dt"))
     τ = i.t + T(dt)
     stop_at_tdt && add_tstop!(i, τ)

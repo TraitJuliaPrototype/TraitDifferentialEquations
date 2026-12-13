@@ -62,7 +62,7 @@ DiffEqArray(u::AbstractVector{<:AbstractVector{E}}, t::AbstractVector{<:Real}) w
     state(s, k) = s.u[k]
     at(s, τ) = linear_at(s.t, s.u, τ)
 end
-(s::DiffEqArray)(τ::Real) = at(s, Float64(τ))
+(s::DiffEqArray)(τ::Float64) = at(s, τ)      # (time at `Float64`, as the core's API)
 
 """
     plotpoints(s::Trajectory, i) -> Matrix{Float64}
