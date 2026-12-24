@@ -2,6 +2,10 @@
 
 ODE solvers written with traits, with SciML's interface: `ODEFunction`, `ODEProblem`, `solve`, `init`, `remake`, callbacks, symbolic access and gradients. A problem, an algorithm, a callback, an integrator and a solution are traits, so a package adds a problem type, a solver or a callback type by a membership. The solver's code is compiled once per state and parameter type, not per user function, unless the caller asks for code per function.
 
+## Reading a solution
+
+`sol[i, :]` is state variable `i` at every saved time, beside `sol.t`; `sol[i, k]`, `sol[:, k]`, `sol.u[k]` and `length(sol)` follow SciML. `saveat = 1.0` saves every 1.0 from the start, and the end; a list saves at its times. A solution and a problem print in three lines.
+
 ## The packages
 
 The umbrella `TraitDifferentialEquations` (`src/`) re-exports the packages under `lib/`, as DifferentialEquations.jl does:
