@@ -280,7 +280,7 @@ struct CoreSolution{T}
     interp::Union{Nothing,Interpolant{Vector{T},Float64}}
 end
 "A solution without dense output."
-CoreSolution{T}(t, u, retcode, naccept, nreject, nf) where {T} = CoreSolution{T}(t, u, retcode, naccept, nreject, nf, nothing)
+CoreSolution{T}(t::Vector{Float64}, u::Vector{Vector{T}}, retcode::Symbol, naccept::Int, nreject::Int, nf::Int) where {T} = CoreSolution{T}(t, u, retcode, naccept, nreject, nf, nothing)
 
 """
 The step of a dense output that holds `τ`: the first whose end is at or after `τ` (so at an event's time the step
@@ -807,21 +807,19 @@ add_tstop!(i::ParamIntegrator{U,T}, τ::T) where {U,T} = (step_tstop!(i.sv::Dyna
 terminate!(i::ParamIntegrator) = (i.terminated = true; nothing)
 interp!(i::ParamIntegrator{U,T}, out::U, τ::T) where {U,T} = (step_interp!(i.sv::Dynamic{StepView{U,T}}, out, τ); nothing)
 auto_dt_reset!(i::ParamIntegrator{U,T}) where {U,T} = (step_dt_reset!(i.sv::Dynamic{StepView{U,T}}); nothing)
-save_discretes!(i::ParamIntegrator) = (push!(i.pt, i.t); push!(i.pu, _saved(i.p)); nothing)
-"A copy of the parameters to save: the solve goes on changing the integrator's."
-_saved(p::AbstractArray) = copy(p)
-_saved(p) = deepcopy(p)
+# (a copy of the parameters is saved: the solve goes on changing the integrator's)
+save_discretes!(i::ParamIntegrator{U,T}) where {U,T <: Floatable} = (push!(i.pt, Float64(i.t)); push!(i.pu, deepcopy(i.p)); nothing)
 # `integ.ps`, the parameters by name: a property of the integrator's own (`HasProperty{:ps, …}`, traits §10.1)
 Base.getproperty(i::ParamIntegrator, s::Symbol) = s === :ps ? ParameterView(getfield(i, :p), getfield(i, :names)) : getfield(i, s)
 @implement HasProperty{:ps, ParameterView{P}} ParamIntegrator{U,T,P} where {U,T,P}
-@implement IntegratorView{U,T,P} ParamIntegrator{U,T,P} where {U,T,P}
+@implement IntegratorView{U,T,P} ParamIntegrator{U,T,P} where {U,T <: Floatable,P}
 # the integrator a callback sees, by name: `getstate(integ, :x)`, `getparam(integ, :σ)` (SciML's `integ[:x]`,
 # `integ.ps[:σ]`), through the traits the integrator conforms to (traits §6.5)
 @implement IndexProvider{Symbol} ParamIntegrator{U,T,P} where {U,T,P} begin
     variable_index(i, sym) = (sys = getfield(i, :names); sys === nothing ? nothing : variable_index(sys, sym))
     parameter_index(i, sym) = (sys = getfield(i, :names); sys === nothing ? nothing : parameter_index(sys, sym))
 end
-@implement ValueProvider{U,P} ParamIntegrator{U,T,P} where {U,T,P} begin
+@implement ValueProvider{U,P} ParamIntegrator{U,T,P} where {U,T <: Floatable,P} begin
     state_values(i) = getfield(i, :u)
     parameter_values(i) = getfield(i, :p)
     current_time(i) = Float64(getfield(i, :t))
@@ -932,8 +930,8 @@ struct SolverOptions
     tstops::Vector{Float64}          # times the solver must step to (SciML's `tstops`)
     dense::Bool                      # keep the solver's interpolant (SciML's `dense`; default: without `saveat`)
 end
-SolverOptions(abstol, reltol, dtmax, maxiters, saveat) = SolverOptions(abstol, reltol, dtmax, maxiters, saveat, Float64[])
-SolverOptions(abstol, reltol, dtmax, maxiters, saveat, tstops) = SolverOptions(abstol, reltol, dtmax, maxiters, saveat, tstops, isempty(saveat))
+SolverOptions(abstol::Float64, reltol::Float64, dtmax::Float64, maxiters::Int, saveat::Vector{Float64}) = SolverOptions(abstol, reltol, dtmax, maxiters, saveat, Float64[])
+SolverOptions(abstol::Float64, reltol::Float64, dtmax::Float64, maxiters::Int, saveat::Vector{Float64}, tstops::Vector{Float64}) = SolverOptions(abstol, reltol, dtmax, maxiters, saveat, tstops, isempty(saveat))
 "The front end's defaults (`solve`'s keywords)."
 const DEFAULT_OPTIONS = SolverOptions(1e-6, 1e-3, Inf, 100_000, Float64[], Float64[])
 
@@ -1042,11 +1040,11 @@ end
     series_parameters(s, k) = parameters_at(s, getfield(s, :t)[k])
 end
 "The time series of state variable `sym` (SciML's `sol[:x]`): one getter per element type, whatever the names' provider."
-function getseries(s::All{Trajectory{U,Float64}, IndexProvider{Symbol}}, sym::Symbol) where {U}
+function getseries(s::All{Trajectory{U,Float64}, IndexProvider{Symbol}}, sym::Symbol)::Vector{T} where {T, U <: Indexable{T}}
     i = variable_index(s, sym)
     i === nothing && throw(ArgumentError("no state variable named :$sym"))
     ts = times(s)
-    return eltype(U)[state(s, k)[i] for k in eachindex(ts)]
+    return T[state(s, k)[i] for k in eachindex(ts)]
 end
 "`sol.ps[:σ]`: the solution's parameters by name."
 struct ParamView{S}
