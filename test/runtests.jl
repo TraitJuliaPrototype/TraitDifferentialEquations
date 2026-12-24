@@ -136,6 +136,21 @@ include("w170.jl")
     end
 end
 
+@testset "TraitDifferentialEquations: a component over time, a step to save at, what the prompt shows" begin
+    prob = ODEProblem(lorenz!, U0, (0.0, 1.0), P0)
+    s = solve(prob, Tsit5(); saveat = 0.25)
+    @test s.t == [0.0, 0.25, 0.5, 0.75, 1.0] && length(s) == 5
+    @test s.u == solve(prob, Tsit5(); saveat = 0.0:0.25:1.0).u
+    @test solve(prob, Tsit5(); saveat = 0.4).t == [0.0, 0.4, 0.8, 1.0]                  # and the end
+    @test_throws "positive" solve(prob, Tsit5(); saveat = 0.0)
+    @test (@inferred s[2, :]) == [u[2] for u in s.u] && s[3, 2] == s.u[2][3] && s[:, 2] == s.u[2]
+    @test length(s[1, :]) == length(s.t)
+    text = sprint(show, MIME"text/plain"(), s)
+    @test startswith(text, "ODESolution: Success, 5 saved times from 0.0 to 1.0, 3 state variables\n") && count('\n', text) == 2
+    @test sprint(show, prob) == "ODEProblem(3 state variables over (0.0, 1.0))"
+    @test count('\n', sprint(show, MIME"text/plain"(), prob)) == 2
+end
+
 # two traits' operations of one function need a joint method (traits §6.3; open issue 174)
 @testset "TraitDifferentialEquations: no pair of trait methods without a joint method" begin
     mods = filter(!isnothing, [get(Base.loaded_modules, id, nothing) for id in keys(Base.loaded_modules)
