@@ -29,7 +29,7 @@ end
 Component `i` of the state at each saved time: `sol[i, :]`. Written against the trait, so compiled once per state
 type, for every solver and model.
 """
-component(s::Trajectory{U,T}, i::Int) where {U,T} = eltype(U)[state(s, k)[i] for k in eachindex(times(s))]
+(component(s::Trajectory{U,T}, i::Int)::Vector{eltype(U)}) where {U,T} = eltype(U)[state(s, k)[i] for k in eachindex(times(s))]
 
 """
     linear_at(ts, us, τ)
