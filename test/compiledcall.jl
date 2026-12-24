@@ -38,7 +38,7 @@ end
 
 @testset "Compiled: a wrong signature is refused" begin
     oop(u, p, t) = -u                       # SciML's out-of-place form: no method at the declared arguments
-    ret!(du, u, p, t) = (du .= -u)          # returns du, not nothing
+    ret!(du, u, p, t) = (du .= -u)          # returns du, as a body that ends in `@. du = …` does
     # a `Dynamic` function at the problem's signature is kept as it is: the solver compiled once (traits §7.5, §7.7)
     RS = TraitDifferentialEquations.RHSSig{Vector{Float64},Float64}
     @test solve(ODEProblem(Dynamic{Callable{RS,Nothing}}(lorenz!), U0, (0.0, 1.0), P0), Tsit5()).u ==
@@ -48,15 +48,15 @@ end
     @test caught(() -> Dynamic{Callable{Tuple{Vector{Float64}},Nothing}}(lorenz!)) isa MethodError
     @test caught(() -> Dynamic{Callable{Tuple{Vector{Float64}},Nothing}}(compiled_for(lorenz!))) isa MethodError
     # `Dynamic` (the default) and `Compiled` alike: a function with no method at the arguments is refused where the
-    # problem is made, with the MethodError of that call; one whose result is not the declared `Nothing` fails the
-    # result's check, the box at its first call, the wrapper where it enters (traits §9; GT-24 (b))
-    for f in (oop, ret!)
-        e = caught(() -> solve(ODEProblem(f, U0, (0.0, 1.0), P0), Tsit5()))
-        @test f === oop ? e isa MethodError : (e isa TypeError && occursin("nothing", lowercase(sprint(showerror, e))))
-        f === oop && @test caught(() -> ODEProblem(f, U0, (0.0, 1.0), P0)) isa MethodError
-        e = caught(() -> solve(ODEProblem(compiled_for(f), U0, (0.0, 1.0), P0), Tsit5()))
-        @test f === oop ? e isa MethodError : e isa TypeError
-        @test caught(() -> ODEProblem(compiled_for(f), U0, (0.0, 1.0), P0)) isa (f === oop ? MethodError : TypeError)
+    # problem is made, with the MethodError of that call (traits §9; GT-24 (b))
+    for f in (oop, compiled_for(oop))
+        @test caught(() -> ODEProblem(f, U0, (0.0, 1.0), P0)) isa MethodError
+    end
+    # the right-hand side is called for its effect: what it returns is dropped, in each form (traits §9)
+    eff!(du, u, p, t) = (du .= -u; nothing)
+    expected = solve(ODEProblem(eff!, U0, (0.0, 1.0), P0), Tsit5()).u
+    for f in (ret!, compiled_for(ret!), Dynamic{Callable{RS,Nothing}}(ret!))
+        @test solve(ODEProblem(f, U0, (0.0, 1.0), P0), Tsit5()).u == expected
     end
 end
 
