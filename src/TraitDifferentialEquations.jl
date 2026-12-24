@@ -34,10 +34,19 @@ export ODEFunction, ODEProblem, solve, init, step!, solve!, gradient, Tsit5, Rod
        NonlinearProblemTrait, residual!, nl_jacobian!, NonlinearProblem, NonlinearFunction, SteadyStateProblem,
        NonlinearAlgorithm, NonlinearSolution, NewtonRaphson, TrustRegion, NonlinearPolyalg, successful_retcode, remake
 
-_options(; abstol = 1e-6, reltol = 1e-3, dtmax = Inf, maxiters = 100_000, saveat = Float64[], tstops = Float64[],
-         dense = isempty(saveat)) =
-    SolverOptions(Float64(abstol), Float64(reltol), Float64(dtmax), maxiters, Vector{Float64}(collect(saveat)),
+_options(tspan::Tuple{Float64,Float64}; abstol = 1e-6, reltol = 1e-3, dtmax = Inf, maxiters = 100_000, saveat = Float64[],
+         tstops = Float64[], dense = isempty(saveat)) =
+    SolverOptions(Float64(abstol), Float64(reltol), Float64(dtmax), maxiters, _saveat(saveat, tspan),
                   sort!(Vector{Float64}(collect(tstops))), Bool(dense))
+
+"The times to save at: as given, or every `dt` from the start of the span, and its end (SciML's `saveat = 1.0`)."
+_saveat(times, tspan::Tuple{Float64,Float64}) = Vector{Float64}(collect(times))
+function _saveat(dt::Real, tspan::Tuple{Float64,Float64})
+    dt > 0 || throw(ArgumentError("saveat must be a positive step or a list of times, not $dt"))
+    ts = collect(tspan[1]:Float64(dt):tspan[2])
+    ts[end] == tspan[2] || push!(ts, tspan[2])
+    return ts
+end
 
 """
     solve(prob, Tsit5(); callback = nothing, saveat = [], tstops = [], dense = isempty(saveat), abstol, reltol, dtmax, maxiters)
@@ -47,7 +56,8 @@ Solve a problem of any type that implements `ODEProblemTrait`: TDE's `ODEProblem
 type of its own (`@implement ODEProblemTrait MyProblem`), whose solver code is compiled for that
 type. Rodas5 takes `Float64` states and the problem's `jacobian!`, or with `Rodas5(chunk_size = 0)` the problem's
 function at duals of a chunk picked from the state's length. The problem's callbacks (`ODEProblem(…; callback)`)
-come before `callback`; `tstops` are times the solver steps to exactly.
+come before `callback`; `saveat` is a list of times to save at, or a step (`saveat = 1.0`: every 1.0 from the start,
+and the end); `tstops` are times the solver steps to exactly.
 
 The front end is typed: a caller's code knows the solution's type, `ODESolution{T, P}`, which names neither
 the problem's type nor the algorithm's. What is compiled once is decided by the problem's function's attribute
@@ -57,7 +67,7 @@ solve(prob, alg; callback = nothing, kw...) = _solve(prob, alg, callback, values
 # by the algorithm's trait and the problem's (SciML's one `solve` for every kind of problem); for a nonlinear problem
 # an algorithm of both traits counts as nonlinear
 # the callbacks as given (`nothing`, one, a tuple, a vector): `solve_ode` enters them at the problem's types
-_solve(prob, alg::ODEAlgorithm, callback, kw::NamedTuple) = solve_ode(prob, alg, callback, _options(; kw...))
+_solve(prob, alg::ODEAlgorithm, callback, kw::NamedTuple) = solve_ode(prob, alg, callback, _options(prob.tspan; kw...))
 # a nonlinear algorithm: TraitNonlinearSolve's front end, typed as `solve_ode` is
 _solve(prob::NonlinearProblemTrait, alg::NonlinearAlgorithm, @nospecialize(callback), kw::NamedTuple) =
     TraitNonlinearSolve.solve(prob, alg; kw...)
@@ -81,7 +91,7 @@ and `solve!(integ)`, with the keywords of `solve`. It is what callbacks see (`In
 `integ.t`, `integ.p`, `add_tstop!`, `terminate!`, `getstate`, `getsystem`. Any algorithm that can be stepped
 (`ODEStepper`: Tsit5, Rodas5).
 """
-init(prob, alg::ODEStepper; callback = nothing, kw...) = init_ode(prob, alg, callback, _options(; kw...))
+init(prob, alg::ODEStepper; callback = nothing, kw...) = init_ode(prob, alg, callback, _options(prob.tspan; kw...))
 
 # --- gradients through `solve` (row 5) --------------------------------------------------------------
 
@@ -130,6 +140,7 @@ if Base.generating_output(true)   # a precompile workload, run while the package
     prob = ODEProblem(_wl_rhs!, [1.0, 0.0, 0.0], (0.0, 0.1), [10.0, 28.0, 8 / 3])
     solve(prob, Tsit5())
     solve(prob, Tsit5(); saveat = [0.05, 0.1])
+    solve(prob, Tsit5(); saveat = 0.05)
     solve(prob, Tsit5(); callback = DiscreteCallback((u, t, i) -> t > 0.05, i -> (i.u[1] += 1.0; nothing)))
     # the integrator's writable fields, as callbacks write them
     solve(prob, Tsit5(); callback = DiscreteCallback((u, t, i) -> t > 0.05, i -> (i.terminated = true; nothing)))

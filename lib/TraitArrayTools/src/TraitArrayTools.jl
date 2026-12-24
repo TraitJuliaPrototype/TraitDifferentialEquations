@@ -10,7 +10,7 @@ whatever produced the trajectory. A plotting package needs this package, not the
 module TraitArrayTools
 using TraitWorld
 @trait_module
-export Trajectory, times, state, at, DiffEqArray, plotpoints, linear_at
+export Trajectory, times, state, at, DiffEqArray, plotpoints, linear_at, component
 """
     Trajectory{U, T}
 
@@ -22,6 +22,14 @@ the state type `U` and the time type `T`, never the model or the solver.
     state(s::Trajectory{U, T}, k::Int)::U
     at(s::Trajectory{U, T}, τ::T)::U
 end
+
+"""
+    component(s::Trajectory, i) -> Vector
+
+Component `i` of the state at each saved time: `sol[i, :]`. Written against the trait, so compiled once per state
+type, for every solver and model.
+"""
+component(s::Trajectory{U,T}, i::Int) where {U,T} = eltype(U)[state(s, k)[i] for k in eachindex(times(s))]
 
 """
     linear_at(ts, us, τ)
@@ -63,6 +71,11 @@ DiffEqArray(u::AbstractVector{<:AbstractVector{E}}, t::AbstractVector{<:Real}) w
     at(s, τ) = linear_at(s.t, s.u, τ)
 end
 (s::DiffEqArray)(τ::Float64) = at(s, τ)      # (time at `Float64`, as the core's API)
+# the sugar, by the owner of the type: `A[i, :]`, `A[i, k]`, `A[:, k]`, a state's component first, then the time
+Base.getindex(s::DiffEqArray, i::Int, ::Colon) = component(s, i)
+Base.getindex(s::DiffEqArray, i::Int, k::Int) = s.u[k][i]
+Base.getindex(s::DiffEqArray, ::Colon, k::Int) = copy(s.u[k])
+Base.length(s::DiffEqArray) = length(s.t)
 
 """
     plotpoints(s::Trajectory, i) -> Matrix{Float64}

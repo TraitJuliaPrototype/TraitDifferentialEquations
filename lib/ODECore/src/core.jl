@@ -1056,6 +1056,52 @@ Base.getindex(v::ParamView, sym::Symbol) = getparam(v.s, sym)
 # the sugar, by the owner of the type (move 4: for scripts; trait code reads `getseries`, `getparam`)
 Base.getindex(s::ODESolution, sym::Symbol) = getseries(s, sym)
 Base.getproperty(s::ODESolution, name::Symbol) = name === :ps ? ParamView(s) : getfield(s, name)
+"""
+    sol[i, :]
+    sol[i, k]
+    sol[:, k]
+
+State variable `i` at every saved time (a vector, beside `sol.t`: `lines(sol.t, sol[i, :])`), at the `k`-th of them,
+and the state there. `length(sol)` is the number of saved times.
+"""
+Base.getindex(s::ODESolution, i::Int, ::Colon) = component(s, i)
+Base.getindex(s::ODESolution, i::Int, k::Int) = getfield(s, :u)[k][i]
+Base.getindex(s::ODESolution, ::Colon, k::Int) = copy(getfield(s, :u)[k])
+Base.length(s::ODESolution) = length(getfield(s, :t))
+
+# --- printing: what one wants to see at the prompt, a few lines. The bodies take the parts whose types name no
+# model, so they are compiled per element type, in this package's image (its workload shows one of each)
+_span_text(ts::Vector{Float64}) = isempty(ts) ? "no saved time" :
+    string(length(ts), " saved time", length(ts) == 1 ? "" : "s", " from ", ts[1], " to ", ts[end])
+_variables(n::Int) = string(n, " state variable", n == 1 ? "" : "s")
+Base.show(io::IO, s::ODESolution) =
+    print(io, "ODESolution(", getfield(s, :retcode), ", ", _span_text(getfield(s, :t)), ")")
+Base.show(io::IO, ::MIME"text/plain", s::ODESolution) =
+    _show_solution(io, getfield(s, :retcode), getfield(s, :t), getfield(s, :u), getfield(s, :naccept), getfield(s, :nf))
+function _show_solution(io::IO, retcode::Symbol, ts::Vector{Float64}, us::Vector{Vector{T}}, naccept::Int, nf::Int) where {T}
+    print(io, "ODESolution: ", retcode, ", ", _span_text(ts))
+    isempty(us) || print(io, ", ", _variables(length(us[1])))
+    print(io, "\n  ", naccept, " steps, ", nf, " calls of the right-hand side")
+    isempty(us) && return nothing
+    print(io, "\n  at the end: ")
+    show(IOContext(io, :compact => true, :limit => true), us[end])
+    return nothing
+end
+Base.show(io::IO, prob::ODEProblem) =
+    print(io, "ODEProblem(", _variables(length(getfield(prob, :u0))), " over ", getfield(prob, :tspan), ")")
+function Base.show(io::IO, ::MIME"text/plain", prob::ODEProblem)
+    _show_problem(io, getfield(prob, :u0), getfield(prob, :tspan))
+    p = getfield(prob, :p)
+    p === nothing && return nothing
+    print(io, "\n  parameters: ")
+    show(IOContext(io, :compact => true, :limit => true), p)
+    return nothing
+end
+function _show_problem(io::IO, u0::Vector{T}, tspan::Tuple{Float64,Float64}) where {T}
+    print(io, "ODEProblem: ", _variables(length(u0)), " from ", tspan[1], " to ", tspan[2], "\n  at the start: ")
+    show(IOContext(io, :compact => true, :limit => true), u0)
+    return nothing
+end
 "The solver's solution given its problem, its system, names and saved parameters (the outer layer, W-63)."
 (with_problem(s::CoreSolution{T}, prob::ODEProblemTrait{T,P}, sys, names, pt::Vector{Float64}, pu::Vector{P})::ODESolution{T,P}) where {T,P} =
     ODESolution{T,P}(s.t, s.u, s.retcode, s.naccept, s.nreject, s.nf, prob, sys, names, pt, pu, s.interp)

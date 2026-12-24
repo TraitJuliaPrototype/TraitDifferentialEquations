@@ -22,7 +22,12 @@ if Base.generating_output(true)
     let prob = ODEProblem(_wl_rhs!, [1.0, 0.0, 0.0], (0.0, 0.1), [10.0, 28.0, 8 / 3])
         cbs = (DiscreteCallback((u, t, i) -> t > 0.05, i -> (i.u[1] += 1.0; nothing)),
                ContinuousCallback((u, t, i) -> u[1] - 1.5, i -> (i.u[2] += 0.5; nothing)))
-        solve_ode(prob, Tsit5(), cbs, DEFAULT_OPTIONS)
+        sol = solve_ode(prob, Tsit5(), cbs, DEFAULT_OPTIONS)
+        sol[1, :]
+        for x in (prob, sol)                        # as the prompt shows them: the display's stream is `IOContext{IO}`
+            show(IOContext{IO}(IOBuffer()), MIME"text/plain"(), x)
+            show(IOContext{IO}(IOBuffer(), :limit => true), x)
+        end
     end
 end
 end
