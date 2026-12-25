@@ -72,12 +72,14 @@ end
     Base.:*(a::WideNumber, h::Float64)::Self
     Base.:/(a::WideNumber, h::Float64)::Self
 end
+"A number that carries derivatives: a `Float64` state takes the parameters' dual type, for a gradient in the parameters."
+@trait DualNumber <: WideNumber begin end
 @implement StateNumber Float16 begin; primal(x) = Float64(x); end
 @implement StateNumber Float32 begin; primal(x) = Float64(x); end
 @implement WideNumber Float64 begin; primal(x) = x; end
 @implement WideNumber BigFloat begin; primal(x) = Float64(x); end
 # (a dual number's primal value, so that gradients follow the primal's steps)
-@implement WideNumber ForwardDiff.Dual{Tg,V,N} where {Tg,V <: WideNumber,N} begin; primal(x) = primal(ForwardDiff.value(x)); end
+@implement DualNumber ForwardDiff.Dual{Tg,V,N} where {Tg,V <: WideNumber,N} begin; primal(x) = primal(ForwardDiff.value(x)); end
 
 # --- the traits --------------------------------------------------------------------------
 
@@ -763,7 +765,11 @@ vector of one type) the entry is fully typed (traits reference §14): a tuple is
 type. A `Vector{Any}` is the caller's own: each item is dispatched when it runs. Callbacks entered at other types
 are entered again from the functions they keep (`remake` at new parameters).
 """
-enter_callbacks(cbs, ::Type{U}, ::Type{P}) where {U,P} = enter_callbacks!(EnteredCallbacks{U,Float64,P}(), cbs)
+function enter_callbacks(cbs, ::Type{U}, ::Type{P}) where {U,P}
+    e = EnteredCallbacks{U,Float64,P}()
+    enter_callbacks!(e, cbs)
+    return e
+end
 enter_callbacks!(e::EnteredCallbacks, ::Nothing) = e
 enter_callbacks!(e::EnteredCallbacks, cbs::Tuple) = (_enter_each!(e, cbs...); e)
 enter_callbacks!(e::EnteredCallbacks, cbs::AbstractVector) = (for cb in cbs; _enter_callback!(e, cb); end; e)

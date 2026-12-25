@@ -67,55 +67,71 @@ callbacks given (one, a tuple or a vector) are entered at the problem's types an
 # forwarder that boxes a plain function (W-160); the signature's variables come from `u0` and `p`. Unbounded on purpose (§7.3):
 # an adapter, it stores the function in the form it is given
 @unbounded function ODEProblem(f::Callable{RHSSig{P,T},Nothing}, u0::AbstractVector{T}, tspan, p::P; callback = nothing) where {T,P}
-    u = _promote_state(_state(u0), p)
-    return _problem_of(f, unwrap(f), u, _span(tspan), p, enter_callbacks(callback, typeof(u), typeof(p)))
+    return _problem_of(f, unwrap(f), _state(u0, p), _span(tspan), p, callback)
 end
 # without parameters: the kept form passed on
 ODEProblem(f::Callable{RHSSig{Nothing,T},Nothing}, u0::AbstractVector{T}, tspan; callback = nothing) where {T} =
     ODEProblem(f, u0, tspan, nothing; callback)
 # a function or a model in the form `k` it was given (a box, a wrapper): its properties are the object's own
-_problem_of(k, f, u::Vector, ts::Tuple{Float64,Float64}, p, cbs::EnteredCallbacks) =
-    _problem(_core_function(k, p, u, nothing), core_no_jacobian, u, ts, p,
-             _system(f), _mass_matrix(f), _jac_prototype(f), cbs)
+_problem_of(k, f, u::Vector{T}, ts::Tuple{Float64,Float64}, p::P, callback) where {T <: StateNumber,P} =
+    _entered(k, core_no_jacobian, u, ts, p, _system(f), _mass_matrix(f), _jac_prototype(f), enter_callbacks(callback, Vector{T}, P))
 # SciML's record (a `Callable` by its declaration), boxed or wrapped as a whole: its functions in the forms the record holds
 # them (open issue 159: `ODEFunction(f; jac = compiled_for(j))` keeps `j` compiled); its properties are the record's
-_problem_of(k, f::ODEFunction, u::Vector, ts::Tuple{Float64,Float64}, p, cbs::EnteredCallbacks) =
-    _problem(_core_function(f.f, p, u, f.jac), _core_jacobian(f.jac, p, u), u, ts, p,
-             f.sys, f.mass_matrix, f.jac_prototype, cbs)
-_span(tspan) = (Float64(tspan[1]), Float64(tspan[2]))
+_problem_of(k, f::ODEFunction, u::Vector{T}, ts::Tuple{Float64,Float64}, p::P, callback) where {T <: StateNumber,P} =
+    _entered(f.f::Callable, _core_jacobian(f.jac::Union{Nothing,Callable}, p, u), u, ts, p, f.sys, f.mass_matrix, f.jac_prototype,
+             enter_callbacks(callback, Vector{T}, P))
+_span(ts::Union{Tuple{Any,Any}, AbstractVector, Pair}) = (_float(ts[1]), _float(ts[2]))
+_span(ts) = throw(ArgumentError("a time span is a pair of times, `(t0, t1)`"))
+_float(x) = x isa Floatable ? Float64(x) : throw(ArgumentError("a real number is needed, no value of another type"))
 
-# The core's trait for the right-hand side at a state type: with the Jacobian by duals (a `Float64` state, no
-# Jacobian given) the one function is seen at the duals too, so a box is made at both signatures (traits §7.7, §9)
-_core_trait(::Vector{Float64}, ::Nothing) = All{Callable{CoreRHSSig{Float64},Nothing}, Callable{CoreDualSig{DUAL_CHUNK},Nothing}}
-_core_trait(::Vector{T}, jac) where {T} = Callable{CoreRHSSig{T},Nothing}
-_by_duals(::Vector{Float64}, ::CoreNoJacobian) = true
-_by_duals(::Vector, jk) = false
 # The function partially evaluated on the parameters (W-63) at the problem's bound, which has no parameter for the
 # parameters' type, in the form it was given: a wrapper wraps the partially evaluated function, so the solver is
 # compiled for it; a box's function is boxed again at the core's trait, one type for every function; a plain
-# function (a record's) is boxed. The function is read from its kept form, `unwrap(k)`, known by its signature
-# (traits reference §7.4, §9): never at `Any`, so a closed build lists the functions it can be (§16)
-_core_function(k::Compiled, p, u::Vector, jac) = Compiled(PartialFn(unwrap(k), p))
-_core_function(k::Dynamic, p, u::Vector, jac) = Dynamic{_core_trait(u, jac)}(PartialFn(unwrap(k), p))
-_core_function(f, p, u::Vector, jac) = Dynamic{_core_trait(u, jac)}(PartialFn(f, p))
+# function (a record's) is boxed. The problem's state may be of another number than the `u0` given (`_state`), so the user's
+# function is asked at the signatures the solver calls it by
+_entered(k::Compiled, jk, u::Vector{T}, ts, p::P, sys, mm, jp, cbs) where {T <: StateNumber,P} =
+    _problem(Compiled(PartialFn(unwrap(k)::Callable{RHSSig{P,T},Nothing}, p)), jk, u, ts, p, sys, mm, jp, cbs)
+_entered(k::Callable, jk, u::Vector, ts, p, sys, mm, jp, cbs) = _boxed(_given(k), jk, u, ts, p, sys, mm, jp, cbs)
+# with the Jacobian by duals (a `Float64` state, no Jacobian given) the one function is seen at the duals too, so the box is at
+# both signatures (traits §7.7, §9)
+_boxed(f, jk::CoreNoJacobian, u::Vector{Float64}, ts, p::P, sys, mm, jp, cbs) where {P} =
+    _problem(Dynamic{All{Callable{CoreRHSSig{Float64},Nothing}, Callable{CoreDualSig{DUAL_CHUNK},Nothing}}}(
+                 PartialFn(f::All{Callable{RHSSig{P,Float64},Nothing}, Callable{DualSig{P,DUAL_CHUNK},Nothing}}, p)),
+             jk, u, ts, p, sys, mm, jp, cbs)
+_boxed(f, jk, u::Vector{T}, ts, p::P, sys, mm, jp, cbs) where {T <: StateNumber,P} =
+    _problem(Dynamic{Callable{CoreRHSSig{T},Nothing}}(PartialFn(f::Callable{RHSSig{P,T},Nothing}, p)), jk, u, ts, p, sys, mm, jp, cbs)
 # a given Jacobian at the core's signature, in its form; without one, the library's `core_no_jacobian`
 _core_jacobian(::Nothing, p, u::Vector) = core_no_jacobian
-_core_jacobian(jac::Compiled, p, u::Vector) = Compiled(PartialFn(unwrap(jac), p))
-_core_jacobian(jac::Dynamic, p, u::Vector{T}) where {T} = Dynamic{Callable{CoreJacSig{T},Nothing}}(PartialFn(unwrap(jac), p))
-_core_jacobian(jac, p, u::Vector{T}) where {T} = Dynamic{Callable{CoreJacSig{T},Nothing}}(PartialFn(jac, p))
+_core_jacobian(k::Compiled, p::P, u::Vector{T}) where {T <: StateNumber,P} = Compiled(PartialFn(unwrap(k)::Callable{JacSig{P,T},Nothing}, p))
+_core_jacobian(k::Callable, p, u::Vector) = _jacobian_box(_given(k), p, u)
+_jacobian_box(f, p::P, ::Vector{T}) where {T <: StateNumber,P} =
+    Dynamic{Callable{CoreJacSig{T},Nothing}}(PartialFn(f::Callable{JacSig{P,T},Nothing}, p))
+_by_duals(::Vector{Float64}, ::CoreNoJacobian) = true
+_by_duals(::Vector, jk) = false
 # the problem, from its functions as it keeps them. The type's parameters are written out (traits §8.2): the
 # constructor that infers them takes its functions at `Callable`'s default
 _problem(r, jk, u0::Vector{T}, tspan::Tuple{Float64,Float64}, p::P,
-         @nospecialize(sys), mm, @nospecialize(jp), cbs::EnteredCallbacks{Vector{T},Float64,P}) where {T,P} =
-    ODEProblem{T,P,typeof(r),typeof(jk)}(r, u0, tspan, p, jk, _by_duals(u0, jk), sys,
-                                         _names(sys)::Union{Nothing,Dynamic{IndexProvider{Symbol}}}, mm, _is_identity(mm)::Bool, jp, cbs)
+         @nospecialize(sys), @nospecialize(mm), @nospecialize(jp), cbs::EnteredCallbacks{Vector{T},Float64,P}) where {T <: StateNumber,P} =
+    ODEProblem{T,P,typeof(r),typeof(jk)}(r, u0, tspan, p, jk, _by_duals(u0, jk), sys, _names(sys), mm, _is_identity(mm), jp, cbs)
 
-_state(u0::AbstractVector{<:ForwardDiff.Dual}) = Vector(u0)
-_state(u0::AbstractVector{T}) where {T<:AbstractFloat} = Vector{T}(u0)      # Float32 states stay Float32 (row 6)
-_state(u0::AbstractVector) = Vector{Float64}(u0)
-"The state at the parameters' dual type, as SciML promotes `u0` for a gradient in `p`."
-_promote_state(u0::Vector{Float64}, p::AbstractArray{D}) where {D<:ForwardDiff.Dual} = Vector{D}(u0)
-_promote_state(u0::Vector, p) = u0
+# The state as the problem keeps it: a state number's own type (`Float32` stays `Float32`), `Float64` for any other real
+# number; and the parameters' dual type, as SciML promotes `u0` for a gradient in `p`
+function _state(u0::AbstractVector{T}, p) where {T <: StateNumber}
+    u = Vector{T}(undef, length(u0))
+    for i in 1:length(u0)
+        u[i] = u0[firstindex(u0) + i - 1]
+    end
+    return _promoted(u, p)
+end
+function _state(u0::AbstractVector, p)
+    u = Vector{Float64}(undef, length(u0))
+    for i in 1:length(u0)
+        u[i] = _float(u0[firstindex(u0) + i - 1])
+    end
+    return _promoted(u, p)
+end
+_promoted(u::Vector{Float64}, p::AbstractArray{D}) where {D <: DualNumber} = Vector{D}(u)
+_promoted(u::Vector, p) = u
 
 
 """
@@ -127,19 +143,15 @@ types, partially evaluated on the new parameters; the system object, the mass ma
 (unless `callback` is given) the callbacks are kept. The state takes the parameters' dual type, as in
 `ODEProblem`.
 """
-function remake(prob::ODEProblem; u0 = prob.u0, tspan = prob.tspan, p = prob.p, callback = missing)
-    u = _promote_state(_state(u0), p)
-    cbs = enter_callbacks(callback === missing ? prob.callbacks : callback, typeof(u), typeof(p))
+remake(prob::ODEProblem; u0::AbstractVector = prob.u0, tspan = prob.tspan, p = prob.p, callback = prob.callbacks) =
+    _remade(prob, _state(u0, p), _span(tspan), p, callback)
+function _remade(prob::ODEProblem, u::Vector{T}, ts::Tuple{Float64,Float64}, p::P, callback) where {T <: StateNumber,P}
     k = getfield(prob, :f); kj = getfield(prob, :jac)     # the fields as stored, not as a bound views them
-    jac = _user_jacobian(kj)
-    return _problem(_again(k, p, u, jac), _core_jacobian(jac, p, u), u, _span(tspan), p,
-                    prob.sys, prob.mass_matrix, prob.jac_prototype, cbs)
+    jk = kj isa CoreNoJacobian ? kj : _core_jacobian(_users(kj), p, u)
+    return _entered(_users(k), jk, u, ts, p, prob.sys, prob.mass_matrix, prob.jac_prototype, enter_callbacks(callback, Vector{T}, P))
 end
-# the user's functions back from their partially evaluated forms, entered again in their forms
-_again(k::Dynamic, p, u::Vector, jac) = _core_function(unwrap(k).f, p, u, jac)
-_again(k::Compiled, p, u::Vector, jac) = Compiled(PartialFn(unwrap(k).f, p))
-_user_jacobian(::CoreNoJacobian) = nothing
-_user_jacobian(kj::Dynamic) = unwrap(kj).f
-_user_jacobian(kj::Compiled) = Compiled(unwrap(kj).f)
+# a user's function back from the partially evaluated form the problem keeps: a wrapped function stays wrapped
+_users(k::Compiled) = Compiled((unwrap(k)::PartialFn).f::Callable)
+_users(k::Callable) = (_given(k)::PartialFn).f::Callable
 "Whether a problem was given a Jacobian (its kept Jacobian is not the library's `core_no_jacobian`)."
 _jac_given(::ODEProblem{T,P,F,J}) where {T,P,F,J} = J !== CoreNoJacobian
