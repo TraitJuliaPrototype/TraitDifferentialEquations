@@ -84,12 +84,15 @@ function getstate(v::All{ValueProvider{U, P}, IndexProvider{Symbol}}, sym::Symbo
     i === nothing && _noname("state variable", sym)
     return state_values(v)[i]
 end
-"The value of parameter `sym`."
-function getparam(v::All{ValueProvider{U, P}, IndexProvider{Symbol}}, sym::Symbol) where {U, P}
+"The value of parameter `sym`: at the parameters' element type, where they have one."
+getparam(v::All{ValueProvider{U, P}, IndexProvider{Symbol}}, sym::Symbol) where {U, P} = _value(parameter_values(v), _parameter(v, sym))
+(getparam(v::All{ValueProvider{U, P}, IndexProvider{Symbol}}, sym::Symbol)::X) where {U, X, P <: Indexable{X}} =
+    parameter_values(v)[_parameter(v, sym)]
+function _parameter(v::IndexProvider{Symbol}, sym::Symbol)::Int
     i = parameter_index(v, sym)
-    i === nothing && _noname("parameter", sym)
-    return parameter_values(v)[i]
+    return i === nothing ? _noname("parameter", sym) : i
 end
+_value(p, i::Int)::Any = p[i]
 "The parameters `p` by name, `ps[:σ]` (SciML's `integ.ps`): the names from `ip`, or none."
 struct ParameterView{P}
     p::P

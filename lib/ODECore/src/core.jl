@@ -46,6 +46,39 @@ export ODEProblemTrait, rhs!, jacobian!, rhs_function, Trajectory, Callback, con
 # traits §12.2, open issue 212)
 public step_tstop!, step_interp!, step_dt_reset!, step_terminate!
 
+# --- the numbers -------------------------------------------------------------------------
+
+"""
+    StateNumber
+
+A number a state can be made of: what the solvers do with it. Beside two of its own it meets `Float64` (the step's size
+and the methods' coefficients), and the result is its own or `Float64` (a `Float32` widens), so an expression is made at the
+wider and stored at the state's. `primal(x)` is the value a step-size controller sees. Julia's floating-point numbers and
+ForwardDiff's duals are; a package's own number is declared (`@implement ODECore.StateNumber MyFloat`).
+"""
+@trait StateNumber <: Interpolable begin
+    Base.:-(a::StateNumber, b::Self)::Self
+    Base.:+(a::StateNumber, h::Float64)::Union{Self, Float64}
+    Base.:+(h::Float64, a::StateNumber)::Union{Self, Float64}
+    Base.:*(a::StateNumber, h::Float64)::Union{Self, Float64}
+    Base.:*(h::Float64, a::StateNumber)::Union{Self, Float64}
+    Base.:/(a::StateNumber, h::Float64)::Union{Self, Float64}
+    Base.zero(::Type{Self})::Self
+    primal(a::StateNumber)::Float64
+end
+"A number that no `Float64` widens: what a dual number's parts are, so that a dual number stays its own type."
+@trait WideNumber <: StateNumber begin
+    Base.:+(a::WideNumber, h::Float64)::Self
+    Base.:*(a::WideNumber, h::Float64)::Self
+    Base.:/(a::WideNumber, h::Float64)::Self
+end
+@implement StateNumber Float16 begin; primal(x) = Float64(x); end
+@implement StateNumber Float32 begin; primal(x) = Float64(x); end
+@implement WideNumber Float64 begin; primal(x) = x; end
+@implement WideNumber BigFloat begin; primal(x) = Float64(x); end
+# (a dual number's primal value, so that gradients follow the primal's steps)
+@implement WideNumber ForwardDiff.Dual{Tg,V,N} where {Tg,V <: WideNumber,N} begin; primal(x) = primal(ForwardDiff.value(x)); end
+
 # --- the traits --------------------------------------------------------------------------
 
 """
@@ -60,7 +93,7 @@ as a plain value (W-63), for a solver that enters it at a signature of its own c
 state's length, at its `init`); `nothing` (the default) when the problem has no such function or
 brings its own Jacobian, and the solver calls `jacobian!`.
 """
-@trait ODEProblemTrait{T, P} begin
+@trait ODEProblemTrait{T <: StateNumber, P} begin
     @const u0::Vector{T}
     @const tspan::Tuple{Float64, Float64}
     @const p::P
@@ -70,7 +103,7 @@ brings its own Jacobian, and the solver calls `jacobian!`.
 end
 
 "The default Jacobian: forward differences of `rhs!` (an internal function: `prob` is a trait object, a problem itself, or the core's `CoreProblem`)."
-function fd_jacobian!(prob, J::Matrix{T}, u::Vector{T}, t::Float64) where {T}
+function fd_jacobian!(prob, J::Matrix{T}, u::Vector{T}, t::Float64) where {T <: StateNumber}
     n = length(u)
     f0 = zeros(T, n); f1 = zeros(T, n); up = copy(u)
     _rhs!(prob, f0, u, t)
@@ -295,7 +328,7 @@ Tsit5's dense output: per accepted step its start `t0`, its end `t1` (an event's
 size `dt`, the state at its start and its seven stages `k`; the state between by Tsit5's own interpolant
 (`tsit5_interp!`), as its `saveat` and event location take it.
 """
-struct Tsit5Steps{T}
+struct Tsit5Steps{T <: StateNumber}
     t0::Vector{Float64}
     t1::Vector{Float64}
     dt::Vector{Float64}
@@ -364,7 +397,7 @@ end
 # `ODEFunction`) by their fields, a member of the property's trait by its operation, anything else the default.
 "The system object `x` carries, or `nothing`."
 _system(@nospecialize(x)) = nothing
-_system(x::HasSystem) = getsystem(x)
+_system(x::HasSystem) = system(x)
 """
 The mass matrix `x` carries (`HasMassMatrix`), or the identity. A callable object (not a function: a closure's
 captured variables are its fields) or a problem with a `mass_matrix` property other than the identity that does
@@ -374,16 +407,14 @@ mass matrix.
 _mass_matrix(x::HasMassMatrix) = mass_matrix(x)
 function _mass_matrix(x)
     x isa Function && return I
-    hasproperty(x, :mass_matrix) && !_is_identity(getproperty(x, :mass_matrix)) && _undeclared_mass_matrix(x)
+    hasfield(typeof(x), :mass_matrix) && !_is_identity(getfield(x, :mass_matrix)) && _undeclared_mass_matrix(x)
     return I
 end
 Base.@nospecializeinfer @noinline _undeclared_mass_matrix(@nospecialize(x)) = throw(ArgumentError(string(
     "a value of type ", nameof(typeof(x)), " has a property `mass_matrix` other than the identity but does not ",
     "implement `HasMassMatrix`: declare it (`@implement HasMassMatrix …`), so that the solvers see it")))
 "Whether a mass matrix is the identity: then the problem is an ODE."
-_is_identity(M::UniformScaling) = M == I
-_is_identity(M::AbstractMatrix) = M == I
-_is_identity(@nospecialize(M)) = false
+_is_identity(@nospecialize(M))::Bool = (M isa UniformScaling || M isa AbstractMatrix) && M == I
 "The Jacobian prototype `x` carries (`HasJacobianPrototype`), or `nothing`."
 _jac_prototype(@nospecialize(x)) = nothing
 _jac_prototype(x::HasJacobianPrototype) = jac_prototype(x)
@@ -485,7 +516,7 @@ its function carried (open issue 119), each read at the front end and kept as gi
 prototype (`HasJacobianPrototype`); and the callbacks it keeps (`HasCallbacks`), entered at its types. Made by the front end
 `ODEProblem(f, u0, tspan, p; callback)`.
 """
-struct ODEProblem{T,P,F<:Callable{CoreRHSSig{T},Nothing},J<:Callable{CoreJacSig{T},Nothing}}
+struct ODEProblem{T <: StateNumber,P,F<:Callable{CoreRHSSig{T},Nothing},J<:Callable{CoreJacSig{T},Nothing}}
     f::F
     u0::Vector{T}
     tspan::Tuple{Float64,Float64}
@@ -505,7 +536,7 @@ rhs!(prob::ODEProblem{T}, du::Vector{T}, u::Vector{T}, t::Float64) where {T} = (
 "The Jacobian: the given one; else by ForwardDiff's duals for a `Float64` state, by finite differences otherwise."
 # unbounded on purpose (traits §7.3): it calls the function at the library's duals, a second signature it is kept at (§9)
 @unbounded jacobian!(prob::ODEProblem{T,P,F,J}, Jm::Matrix{T}, u::Vector{T}, t::Float64) where {T,P,F,J} =
-    J === CoreNoJacobian ? (prob.ad ? _ad_jacobian!(prob.f, Jm, u, t, Val(DUAL_CHUNK)) : fd_jacobian!(prob, Jm, u, t)) :
+    J === CoreNoJacobian ? _own_jacobian!(prob, Jm, u, t) :
     (prob.jac(Jm, u, t)::Nothing; nothing)
 """
 The user's function partially evaluated, for a solver that picks its own dual chunk: the function the box holds
@@ -562,7 +593,7 @@ without them (traits reference §7.4):
 Its type names no parameter type, so the solvers' code is compiled per state type. Made by
 `core_problem`, the outer layer.
 """
-struct CoreProblem{T,F<:Callable{CoreRHSSig{T},Nothing},J<:Callable{CoreJacSig{T},Nothing}}
+struct CoreProblem{T <: StateNumber,F<:Callable{CoreRHSSig{T},Nothing},J<:Callable{CoreJacSig{T},Nothing}}
     f::F
     u0::Vector{T}
     tspan::Tuple{Float64,Float64}
@@ -570,10 +601,14 @@ struct CoreProblem{T,F<:Callable{CoreRHSSig{T},Nothing},J<:Callable{CoreJacSig{T
     ad::Bool
 end
 core_rhs!(m::CoreProblem{T}, du::Vector{T}, u::Vector{T}, t::Float64) where {T} = (m.f(du, u, t)::Nothing; nothing)
+"The Jacobian of a problem that was given none: by the duals at a `Float64` state whose function is seen there, else by finite differences."
+@unbounded _own_jacobian!(m, Jm::Matrix{Float64}, u::Vector{Float64}, t::Float64) =
+    m.ad ? _ad_jacobian!(m.f::Callable{CoreDualSig{DUAL_CHUNK},Nothing}, Jm, u, t, Val(DUAL_CHUNK)) : fd_jacobian!(m, Jm, u, t)
+_own_jacobian!(m, Jm::Matrix{T}, u::Vector{T}, t::Float64) where {T <: StateNumber} = fd_jacobian!(m, Jm, u, t)
 "The core's Jacobian: the given one; else by the duals for a `Float64` state; else by finite differences."
 # unbounded on purpose, as `jacobian!`: the function at the duals
 @unbounded core_jacobian!(m::CoreProblem{T,F,J}, Jm::Matrix{T}, u::Vector{T}, t::Float64) where {T,F,J} =
-    J === CoreNoJacobian ? (m.ad ? _ad_jacobian!(m.f, Jm, u, t, Val(DUAL_CHUNK)) : fd_jacobian!(m, Jm, u, t)) :
+    J === CoreNoJacobian ? _own_jacobian!(m, Jm, u, t) :
     (m.jac(Jm, u, t)::Nothing; nothing)
 "The problem's right-hand side, whatever the problem: its `rhs!`, or the core's partially evaluated function."
 _rhs!(prob, du, u, t) = rhs!(prob, du, u, t)
@@ -618,15 +653,14 @@ struct DiscreteCallback
     condition::Callable              # a function kept without a signature (open issue 159)
     affect!::Callable
     initialize::Callable
-    Base.@nospecializeinfer DiscreteCallback(@nospecialize(c), @nospecialize(a); @nospecialize(initialize = no_initialize)) =
-        new(c, _affect(a), initialize)
+    @unbounded DiscreteCallback(c::Callable, a::Union{Nothing,Callable}; initialize::Callable = no_initialize) = new(c, _affect(a), initialize)
 end
 struct ContinuousCallback
     condition::Callable
     affect!::Callable
     affect_neg!::Callable
     initialize::Callable
-    Base.@nospecializeinfer ContinuousCallback(@nospecialize(c), @nospecialize(a), @nospecialize(an = a); @nospecialize(initialize = no_initialize)) =
+    @unbounded ContinuousCallback(c::Callable, a::Union{Nothing,Callable}, an::Union{Nothing,Callable} = a; initialize::Callable = no_initialize) =
         new(c, _affect(a), _affect(an), initialize)
 end
 """
@@ -644,15 +678,16 @@ struct VectorContinuousCallback
     initialize::Callable
     # (the count bounded by Base's `IntegerLike`, traits §10.1: `Int(len)` is its operation, so the count is an `Int`
     # for every member, W-192 FT-T2; an `Integer` is an open abstract type, whose `Int` a type under it may not have)
-    Base.@nospecializeinfer function VectorContinuousCallback(@nospecialize(c), @nospecialize(a), len::IntegerLike; @nospecialize(initialize = no_initialize))
+    @unbounded function VectorContinuousCallback(c::Callable, a::Union{Nothing,Callable}, len::IntegerLike; initialize::Callable = no_initialize)
         n = Int(len)
         return n >= 1 ? new(c, _affect(a), n, initialize) : throw(ArgumentError("VectorContinuousCallback: len is at least 1"))
     end
 end
 "A callback's `initialize` that does nothing (the default)."
 no_initialize(u, t, integ) = nothing
-Base.@nospecializeinfer _affect(@nospecialize(a)) = a === nothing ?
-    throw(ArgumentError("an affect of `nothing` is not taken: every crossing is an event (pass a function that does nothing)")) : a
+@unbounded _affect(a::Callable) = a
+_affect(::Nothing) =
+    throw(ArgumentError("an affect of `nothing` is not taken: every crossing is an event (pass a function that does nothing)"))
 
 """
 A discrete callback as the integrator keeps it: its functions at the problem's types, each in the form it was given
@@ -738,28 +773,17 @@ end
 enter_callbacks!(e::EnteredCallbacks, cb) = (_enter_callback!(e, cb); e)
 _enter_each!(e::EnteredCallbacks) = nothing
 _enter_each!(e::EnteredCallbacks, cb, cbs...) = (_enter_callback!(e, cb); _enter_each!(e, cbs...))
-# SciML's records: their functions at the signatures, each in the form given (the constructors' forwarders box a
-# plain function, `Callable`'s default)
+# SciML's records: their functions, kept without a signature, asserted at the problem's, each in the form given (the
+# constructors' forwarders box a plain function, `Callable`'s default)
 _enter_callback!(e::EnteredCallbacks{U,T,P}, cb::DiscreteCallback) where {U,T,P} =
-    (push!(e.discrete, FunctionCallback{U,T,P}(cb.condition, cb.affect!, cb.initialize)); nothing)
+    (push!(e.discrete, FunctionCallback{U,T,P}(cb.condition::Callable{CondSig{U,T,P},Bool}, cb.affect!::Callable{AffectSig{U,T,P},Nothing},
+                                               cb.initialize::Callable{CondSig{U,T,P},Nothing})); nothing)
 _enter_callback!(e::EnteredCallbacks{U,T,P}, cb::ContinuousCallback) where {U,T,P} =
-    (push!(e.continuous, FunctionEventCallback{U,T,P}(cb.condition, cb.affect!, cb.affect_neg!, cb.initialize)); nothing)
+    (push!(e.continuous, FunctionEventCallback{U,T,P}(cb.condition::Callable{CondSig{U,T,P},Float64}, cb.affect!::Callable{AffectSig{U,T,P},Nothing},
+                                                      cb.affect_neg!::Callable{AffectSig{U,T,P},Nothing}, cb.initialize::Callable{CondSig{U,T,P},Nothing})); nothing)
 _enter_callback!(e::EnteredCallbacks{U,T,P}, cb::VectorContinuousCallback) where {U,T,P} =
-    (push!(e.vector, FunctionVectorEventCallback{U,T,P}(cb.condition, cb.affect!, cb.len, cb.initialize)); nothing)
-# a callback value goes to the vector of its trait, chosen by its bound (traits reference §5.5), which takes a
-# plain member, a box and a wrapper alike; a value of both traits is a continuous one, and a value of
-# `VectorEventCallback` is one of several conditions, whatever else it implements (the joint methods, traits §6.3)
-_enter_callback!(e::EnteredCallbacks{U,T,P}, cb::EventCallback{U,T,P}) where {U,T,P} = (push!(e.continuous, cb); nothing)
-_enter_callback!(e::EnteredCallbacks{U,T,P}, cb::Callback{U,T,P}) where {U,T,P} = (push!(e.discrete, cb); nothing)
-_enter_callback!(e::EnteredCallbacks{U,T,P}, cb::All{EventCallback{U,T,P}, Callback{U,T,P}}) where {U,T,P} =
-    (push!(e.continuous, cb); nothing)
-_enter_callback!(e::EnteredCallbacks{U,T,P}, cb::VectorEventCallback{U,T,P}) where {U,T,P} = (push!(e.vector, cb); nothing)
-_enter_callback!(e::EnteredCallbacks{U,T,P}, cb::All{VectorEventCallback{U,T,P}, Callback{U,T,P}}) where {U,T,P} =
-    (push!(e.vector, cb); nothing)
-_enter_callback!(e::EnteredCallbacks{U,T,P}, cb::All{VectorEventCallback{U,T,P}, EventCallback{U,T,P}}) where {U,T,P} =
-    (push!(e.vector, cb); nothing)
-_enter_callback!(e::EnteredCallbacks{U,T,P}, cb::All{VectorEventCallback{U,T,P}, EventCallback{U,T,P}, Callback{U,T,P}}) where {U,T,P} =
-    (push!(e.vector, cb); nothing)
+    (push!(e.vector, FunctionVectorEventCallback{U,T,P}(cb.condition::Callable{VecCondSig{U,T,P},Nothing}, cb.affect!::Callable{VecAffectSig{U,T,P},Nothing},
+                                                        cb.len, cb.initialize::Callable{CondSig{U,T,P},Nothing})); nothing)
 # SciML's records entered at other types: entered again from the functions they keep (a box's function; a
 # wrapper as it is), at the new types; at their own types, kept
 _enter_callback!(e::EnteredCallbacks{U,T,P}, cb::FunctionCallback{U,T,P}) where {U,T,P} = (push!(e.discrete, cb); nothing)
@@ -771,9 +795,28 @@ _enter_callback!(e::EnteredCallbacks, cb::FunctionEventCallback) =
     _enter_callback!(e, ContinuousCallback(_given(cb.cond), _given(cb.aff), _given(cb.affneg); initialize = _given(cb.init)))
 _enter_callback!(e::EnteredCallbacks, cb::FunctionVectorEventCallback) =
     _enter_callback!(e, VectorContinuousCallback(_given(cb.cond), _given(cb.aff), cb.len; initialize = _given(cb.init)))
+# a callback of a type of its own, by its trait
+@unbounded _enter_callback!(e::EnteredCallbacks, cb) = _enter_member!(e, cb)
+# a callback value goes to the vector of its trait, which takes a plain member, a box and a wrapper alike; a value of
+# `VectorEventCallback` is one of several conditions, whatever else it implements, and one of `EventCallback` a continuous one;
+# any other value is no callback here, refused with the types it would need
+function _enter_member!(e::EnteredCallbacks{U,T,P}, cb)::Nothing where {U,T,P}
+    if cb isa VectorEventCallback{U,T,P}
+        push!(e.vector, cb)
+    elseif cb isa EventCallback{U,T,P}
+        push!(e.continuous, cb)
+    elseif cb isa Callback{U,T,P}
+        push!(e.discrete, cb)
+    else
+        throw(ArgumentError(string(
+            "a value of type ", typeof(cb), " is no callback at a state ", U, ", a time ", T, " and parameters ", P,
+            ": implement `Callback`, `EventCallback` or `VectorEventCallback` for it at these types, or pass a `DiscreteCallback`, a ",
+            "`ContinuousCallback` or a `VectorContinuousCallback`")))
+    end
+    return nothing
+end
 "A function as it was given to a callback: a box's object (the box was made at the old signature), else the value."
-_given(k::Dynamic) = unwrap(k)
-_given(@nospecialize(k)) = k
+_given(k::Callable)::Callable = k isa Dynamic ? unwrap(k)::Callable : k
 
 """
     ParamIntegrator{U, T, P}
@@ -881,23 +924,23 @@ step_event_initialize!(c::ParamVectorEvent{U,T}, u::U, t::T, sv::Dynamic{StepVie
     (_sync_in!(c.pi, sv); vector_event_initialize!(c.cb, u, t, c.view); _sync_out!(c.pi, sv); nothing)
 @implement StepEvent{U,T} ParamVectorEvent{U,T,P} where {U,T,P}
 
-"The outer layer's integrator for a problem's types: its parameters (saved at `t0` when callbacks may change them), system and names."
-function param_integrator(::Type{U}, p::P, t0::Float64, sys, names, save::Bool) where {U,P}
-    pi = ParamIntegrator{U,Float64,P}(U(), t0, 0.0, p, false, false, nothing, sys, names, Float64[], P[], nothing, nothing)
+"The outer layer's integrator at a problem's initial state (each view of the solver's replaces it): its parameters (saved at `t0` when callbacks may change them), system and names."
+function param_integrator(u0::U, p::P, t0::Float64, sys, names, save::Bool) where {U,P}
+    pi = ParamIntegrator{U,Float64,P}(u0, t0, 0.0, p, false, false, nothing, sys, names, Float64[], P[], nothing, nothing)
     save && save_discretes!(pi)
     return pi
 end
 
 """
-    adapt_callbacks(cbs, U, p) -> StepCallbacks{U, Float64}
+    adapt_callbacks(cbs, Vector{T}, p) -> StepCallbacks{Vector{T}, Float64}
     adapt_callbacks!(pi, cbs) -> StepCallbacks{U, Float64}
 
 The outer layer's step for callbacks (W-63): the user's callbacks, entered at the problem's types
 `(U, Float64, P)` (`enter_callbacks`), each adapted to the solver core, which sees them as
 `StepCallback{U, Float64}` and `StepEvent{U, Float64}`, without the parameters. They share the integrator `pi`.
 """
-adapt_callbacks(cbs, ::Type{U}, p::P) where {U,P} =
-    adapt_callbacks!(param_integrator(U, p, 0.0, nothing, nothing, false), enter_callbacks(cbs, U, P))
+adapt_callbacks(cbs, ::Type{Vector{T}}, p::P) where {T,P} =
+    adapt_callbacks!(param_integrator(T[], p, 0.0, nothing, nothing, false), enter_callbacks(cbs, Vector{T}, P))
 function adapt_callbacks!(pi::ParamIntegrator{U,T,P}, cbs::EnteredCallbacks{U,T,P}) where {U,T,P}
     view = Dynamic{IntegratorView{U,T,P}}(pi)
     out = StepCallbacks{U,T}()
@@ -946,7 +989,7 @@ solution type for every function, model, problem type and solver of those types.
 one (`interp`, a field typed `Interpolant{Vector{T}, Float64}`: with `dense`, the default without `saveat`; open
 issue 117), else linear between the saved states.
 """
-struct ODESolution{T,P}
+struct ODESolution{T <: StateNumber,P}
     t::Vector{Float64}
     u::Vector{Vector{T}}
     retcode::Symbol
@@ -970,7 +1013,7 @@ end
     at(s, τ) = dense_at(getfield(s, :interp), getfield(s, :t), getfield(s, :u), τ)::Vector{T}
 end
 "The state at `τ`: by the solver's interpolant, or linear between the saved states without one; `DomainError` outside the saved times."
-function dense_at(ip, ts::Vector{Float64}, us::Vector{Vector{E}}, τ::Float64) where {E}
+function dense_at(ip, ts::Vector{Float64}, us::Vector{Vector{E}}, τ::Float64) where {E <: StateNumber}
     ip === nothing && return linear_at(ts, us, τ)
     (isempty(ts) || τ < ts[1] || τ > ts[end]) &&
         throw(DomainError(τ, "outside the saved times $(isempty(ts) ? "(none)" : (ts[1], ts[end]))"))
@@ -1047,7 +1090,7 @@ function getseries(s::All{Trajectory{U,Float64}, IndexProvider{Symbol}}, sym::Sy
     return T[state(s, k)[i] for k in eachindex(ts)]
 end
 "`sol.ps[:σ]`: the solution's parameters by name."
-struct ParamView{S}
+struct ParamView{S <: All{ValueProvider, IndexProvider{Symbol}}}
     s::S
 end
 Base.getindex(v::ParamView, sym::Symbol) = getparam(v.s, sym)
@@ -1153,7 +1196,7 @@ A nonlinear solver's state for an implicit stage of size `n`: `nlstage!(c, m, x,
 (OrdinaryDiffEq's NLsolve form). Made by a `NonlinearSolver`'s `nlcache`.
 """
 @trait NLCache begin
-    nlstage!(c::NLCache, m::CoreProblem, x::Vector{Float64}, z::Vector{Float64}, t::Float64, γdt::Float64)::Bool
+    nlstage!(c::NLCache, m::CoreProblem{Float64}, x::Vector{Float64}, z::Vector{Float64}, t::Float64, γdt::Float64)::Bool
 end
 """
 A nonlinear solver the implicit methods take (OrdinaryDiffEq's NLNewton, NLFunctional, …: an open set inside
@@ -1168,7 +1211,8 @@ struct Newton{L <: LinearSolver}
     maxiters::Int
     tol::Float64
 end
-Newton(; linsolve = DenseLU(), maxiters = 10, tol = 1e-10) = Newton(linsolve, maxiters, tol)
+# (it keeps the linear solver in the form given)
+@unbounded Newton(; linsolve::LinearSolver = DenseLU(), maxiters::IntegerLike = 10, tol::Floatable = 1e-10) = Newton(linsolve, Int(maxiters), Float64(tol))
 struct NewtonCache
     ls::LinearSolver
     maxiters::Int
@@ -1184,7 +1228,7 @@ Newton on `x = z + γdt f(x, t)`: the residual `r = x - z - γdt f(x, t)`, the m
 A helper for nonlinear solvers of the Newton kind, in any package.
 """
 function newton_stage!(ls::LinearSolver, J::Matrix{Float64}, r::Vector{Float64}, dx::Vector{Float64}, fx::Vector{Float64},
-                       maxiters::Int, tol::Float64, frozen::Bool, m::CoreProblem, x::Vector{Float64},
+                       maxiters::Int, tol::Float64, frozen::Bool, m::CoreProblem{Float64}, x::Vector{Float64},
                        z::Vector{Float64}, t::Float64, γdt::Float64)::Bool
     n = length(x)
     local F                          # the factorization of W, a Solvable
@@ -1223,7 +1267,7 @@ holds the element type and the core's problem type, nothing else: the parameters
 (W-63), and the callbacks are stored by their trait (`Vector{StepCallback{…}}`), so their types do not
 reach it. `uprev`, `kprev` and `tprev` are the last accepted step's start, for `interp!`.
 """
-mutable struct Tsit5Integrator{T,M}
+mutable struct Tsit5Integrator{T <: StateNumber,M <: CoreProblem{T}}
     const m::M
     const u::Vector{T}
     const uprev::Vector{T}
@@ -1304,7 +1348,7 @@ const bt1, bt2, bt3, bt4 = -0.00178001105222577714, -0.0008164344596567469, 0.00
 const bt5, bt6, bt7 = 0.5823571654525552, -0.45808210592918697, 0.015151515151515152
 
 "One Tsit5 step of size `dt` from `i.u` (with `i.k1 = f(u, t)`): the candidate in `i.unew`, `i.k7 = f(unew, t + dt)`; returns the error estimate."
-function tsit5_step!(m, i::Tsit5Integrator{T}, dt::Float64, abstol::Float64, reltol::Float64) where {T}
+function tsit5_step!(m::CoreProblem{T}, i::Tsit5Integrator{T}, dt::Float64, abstol::Float64, reltol::Float64) where {T}
     u, t = i.u, i.t
     k1, k2, k3, k4, k5, k6, k7, tmp, unew = i.k1, i.k2, i.k3, i.k4, i.k5, i.k6, i.k7, i.tmp, i.unew
     @inbounds for j in eachindex(u); tmp[j] = u[j] + dt * a21 * k1[j]; end
@@ -1335,7 +1379,7 @@ function tsit5_step!(m, i::Tsit5Integrator{T}, dt::Float64, abstol::Float64, rel
 end
 
 "Hairer's initial step size (Solving ODEs I, II.4), as OrdinaryDiffEq's `ode_determine_initdt` in its simple form."
-function initdt(m, i::Tsit5Integrator{T}, tdir::Float64, opts::SolverOptions) where {T}
+function initdt(m::CoreProblem{T}, i::Tsit5Integrator{T}, tdir::Float64, opts::SolverOptions) where {T}
     u, f0, t = i.u, i.k1, i.t
     sc(x) = opts.abstol + abs(primal(x)) * opts.reltol
     d0 = sqrt(sum(abs2(primal(u[j]) / sc(u[j])) for j in eachindex(u)) / length(u))
@@ -1366,7 +1410,7 @@ const r72, r73, r74 = 1.5, -4.0, 2.5
 Tsit5's own interpolant (the free fourth-order continuous extension, OrdinaryDiffEq's for Tsit5) at `θ` within a
 step of size `dt` from `u0`, with the step's seven stages `k`.
 """
-function tsit5_interp!(out::Vector{T}, θ::Float64, dt::Float64, u0::Vector{T}, k::NTuple{7,Vector{T}}) where {T}
+function tsit5_interp!(out::Vector{T}, θ::Float64, dt::Float64, u0::Vector{T}, k::NTuple{7,Vector{T}}) where {T <: StateNumber}
     θ2 = θ * θ
     b1 = θ * evalpoly(θ, (r11, r12, r13, r14))
     b2 = θ2 * evalpoly(θ, (r22, r23, r24))
@@ -1416,7 +1460,6 @@ end
 "A problem's system names, as its solution and integrator keep them: TDE's own problem keeps them from its construction."
 _problem_names(prob::ODEProblem, @nospecialize(sys)) = getfield(prob, :names)
 _problem_names(prob, @nospecialize(sys)) = _names(sys)::Union{Nothing,Dynamic{IndexProvider{Symbol}}}
-_no_saved(p::P) where {P} = P[]
 
 """
     solve_ode(prob, alg, callbacks, opts) -> ODESolution
@@ -1430,20 +1473,19 @@ algorithm's driver (`solve_core`), which never sees the parameters' type. What d
 type is this function and the adapters: a few constructors and closures. With callbacks, the parameters are
 saved at the start and wherever a callback calls `save_discretes!`.
 """
-# (the problem is not typed by its trait here: `core_problem` is no operation of it, and the problem's type is
-# the caller's; `with_problem` takes it at the trait)
-solve_ode(prob, alg::ODEAlgorithm, callbacks, opts::SolverOptions) =
-    solve_ode(prob, alg, enter_callbacks(callbacks, typeof(prob.u0), typeof(prob.p)), opts)
-function solve_ode(prob, alg::ODEAlgorithm, callbacks::EnteredCallbacks, opts::SolverOptions)
+# (unbounded on purpose, traits §7.3: the problem's type is the caller's, and `core_problem` keeps a compiled function of it)
+@unbounded solve_ode(prob::ODEProblemTrait{T,P}, alg::ODEAlgorithm, callbacks, opts::SolverOptions) where {T,P} =
+    solve_ode(prob, alg, enter_callbacks(callbacks, Vector{T}, P), opts)
+@unbounded function solve_ode(prob::ODEProblemTrait{T,P}, alg::ODEAlgorithm, callbacks::EnteredCallbacks{Vector{T},Float64,P}, opts::SolverOptions) where {T,P}
     check_properties(prob, alg)
     m = core_problem(prob)
     cbs = _all_callbacks(prob, callbacks)
     sys = _system(prob)
     names = _problem_names(prob, sys)
-    isempty(cbs) && return with_problem(solve_core(alg, m, StepCallbacks{typeof(prob.u0),Float64}(), opts), prob, sys, names,
-                                        Float64[], _no_saved(prob.p))
-    pi = param_integrator(typeof(prob.u0), prob.p, prob.tspan[1], sys, names, true)
-    return with_problem(solve_core(alg, m, adapt_callbacks!(pi, cbs), opts), prob, sys, names, pi.pt, pi.pu)
+    isempty(cbs) && return with_problem(solve_core(alg, m, StepCallbacks{Vector{T},Float64}(), opts)::CoreSolution{T}, prob, sys, names,
+                                        Float64[], P[])
+    pi = param_integrator(prob.u0, prob.p, prob.tspan[1], sys, names, true)
+    return with_problem(solve_core(alg, m, adapt_callbacks!(pi, cbs), opts)::CoreSolution{T}, prob, sys, names, pi.pt, pi.pu)
 end
 
 """
@@ -1453,15 +1495,15 @@ SciML's `init`: as `solve_ode`, but the solver's integrator at the start of the 
 `ODEStepper`'s) is returned in the outer layer's integrator, for `step!` and `solve!`. The integrator's type
 is `ParamIntegrator{Vector{T}, Float64, P}`, whatever the algorithm, the function and the callbacks.
 """
-init_ode(prob, alg::ODEStepper, callbacks, opts::SolverOptions) =
-    init_ode(prob, alg, enter_callbacks(callbacks, typeof(prob.u0), typeof(prob.p)), opts)
-function init_ode(prob, alg::ODEStepper, callbacks::EnteredCallbacks, opts::SolverOptions)
+@unbounded init_ode(prob::ODEProblemTrait{T,P}, alg::ODEStepper, callbacks, opts::SolverOptions) where {T,P} =
+    init_ode(prob, alg, enter_callbacks(callbacks, Vector{T}, P), opts)
+@unbounded function init_ode(prob::ODEProblemTrait{T,P}, alg::ODEStepper, callbacks::EnteredCallbacks{Vector{T},Float64,P}, opts::SolverOptions) where {T,P}
     check_properties(prob, alg)
     m = core_problem(prob)
     cbs = _all_callbacks(prob, callbacks)
     sys = _system(prob)
-    pi = param_integrator(typeof(prob.u0), prob.p, prob.tspan[1], sys, _problem_names(prob, sys), true)
-    core = init_core(alg, m, isempty(cbs) ? StepCallbacks{typeof(prob.u0),Float64}() : adapt_callbacks!(pi, cbs), opts)
+    pi = param_integrator(prob.u0, prob.p, prob.tspan[1], sys, _problem_names(prob, sys), true)
+    core = init_core(alg, m, isempty(cbs) ? StepCallbacks{Vector{T},Float64}() : adapt_callbacks!(pi, cbs), opts)
     return attach!(pi, core, prob)
 end
 "The solver's integrator and the problem, in the outer layer's integrator."
@@ -1481,9 +1523,9 @@ steps until `integ.t` reaches `integ.t + dt`, exactly when `stop_at_tdt` (a time
 the span, or once terminated, it does nothing.
 """
 step!(i::ParamIntegrator) = (_advance!(i); nothing)
-function step!(i::ParamIntegrator{U,T}, dt::Float64, stop_at_tdt::Bool = false) where {U,T}
+function step!(i::ParamIntegrator{U,T}, dt::Float64, stop_at_tdt::Bool = false) where {U,T <: FloatLike}
     dt > 0 || throw(ArgumentError("step!: dt must be positive, got $dt"))
-    τ = i.t + T(dt)
+    τ = i.t + convert(T, dt)
     stop_at_tdt && add_tstop!(i, τ)
     while i.t < τ && _advance!(i)
     end
@@ -1532,7 +1574,7 @@ times to stop at, the callbacks' `initialize`, `f(u0, t0)`, the first step's siz
 continuous callbacks' conditions at the start. Its type is `Tsit5Integrator{T, M}` whatever the callbacks and the
 parameters.
 """
-function tsit5_init(m, u0::Vector{T}, tspan::Tuple{Float64,Float64}, callbacks::StepCallbacks,
+function tsit5_init(m::CoreProblem{T}, u0::Vector{T}, tspan::Tuple{Float64,Float64}, callbacks::StepCallbacks,
                     opts::SolverOptions = DEFAULT_OPTIONS) where {T}
     t0, tf = tspan
     n = length(u0)
@@ -1645,9 +1687,8 @@ callback of the earliest event (`0`: none) and its time; that callback's signs m
 time (`1` rising, `-1` falling). A condition just after its callback's event (`NaN`) is read a little into the step
 (SciML's repeat nudge). Shared by the solvers.
 """
-function locate_events!(events::Vector{StepEvent{Vector{Float64},Float64}}, ev::EventState,
-                        iv::StepView{Vector{Float64},Float64}, u::Vector{Float64}, utilde::Vector{Float64},
-                        tprev::Float64, t::Float64, dt::Float64)
+function locate_events!(events::Vector{StepEvent{U,Float64}}, ev::EventState, iv::StepView{U,Float64}, u::U, utilde::U,
+                        tprev::Float64, t::Float64, dt::Float64) where {U}
     ke, te = 0, t
     tn = tprev + dt / 100
     for k in eachindex(events)
@@ -1774,8 +1815,3 @@ function tsit5_advance!(i::Tsit5Integrator{T}) where {T}
     return false
 end
 
-
-"The value a step-size controller sees: a dual number's primal value, so that gradients follow the primal's steps."
-primal(x::Float64) = x
-primal(x::AbstractFloat) = Float64(x)
-primal(x::ForwardDiff.Dual) = primal(ForwardDiff.value(x))
