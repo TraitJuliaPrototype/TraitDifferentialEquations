@@ -9,7 +9,7 @@ whatever produced the trajectory. A plotting package needs this package, not the
 """
 module TraitArrayTools
 using TraitWorld
-@trait_module
+@enforce_fully_typed @trait_module check = bounds
 export Trajectory, times, state, at, DiffEqArray, plotpoints, linear_at, component, Interpolable
 """
     Interpolable
