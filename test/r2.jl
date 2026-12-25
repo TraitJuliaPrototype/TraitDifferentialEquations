@@ -27,6 +27,11 @@ end
 (m::Undeclared)(du, u, p, t) = (du .= -u; nothing)
 @implement Callable Undeclared
 
+struct Unstated; k::Float64; end
+(m::Unstated)(du, u, p, t) = (du .= -m.k .* u; nothing)
+struct UnstatedJac; k::Float64; end
+(m::UnstatedJac)(J, u, p, t) = (fill!(J, 0); J[1, 1] = J[2, 2] = m.k; nothing)
+
 @testset "R2: optional properties of a problem's function (open issue 119)" begin
     sing = [1.0 0.0; 0.0 0.0]
     m = MModel(sing)
@@ -47,6 +52,11 @@ end
     e = caught(() -> ODEProblem(Undeclared(sing), [1.0, 1.0], (0.0, 1.0)))
     @test e isa ArgumentError && occursin("HasMassMatrix", sprint(showerror, e))
     @test solve(ODEProblem(Undeclared([1.0 0.0; 0.0 1.0]), [1.0, 1.0], (0.0, 1.0)), Tsit5()).retcode === :Success
+    # a record takes any value that is called, also one whose type declares nothing; without a record its type declares `Callable`
+    su = solve(ODEProblem(ODEFunction(Unstated(2.0)), [1.0, 1.0], (0.0, 1.0)), Rodas5(); abstol = 1e-10, reltol = 1e-10)
+    @test isapprox(su.u[end], [exp(-2), exp(-2)]; rtol = 1e-8)
+    sj = solve(ODEProblem(ODEFunction(Unstated(2.0); jac = UnstatedJac(-2.0)), [1.0, 1.0], (0.0, 1.0)), Rodas5(); abstol = 1e-10, reltol = 1e-10)
+    @test isapprox(sj.u[end], [exp(-2), exp(-2)]; rtol = 1e-8)
     # ODEFunction is callable, as SciML's
     du = zeros(3); ODEFunction(lorenz!)(du, U0, P0, 0.0)
     du0 = zeros(3); lorenz!(du0, U0, P0, 0.0)

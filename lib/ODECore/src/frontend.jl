@@ -24,8 +24,16 @@ struct ODEFunction{F,TJ,TMM}
 end
 Base.@nospecializeinfer ODEFunction(@nospecialize(f); @nospecialize(jac = nothing), @nospecialize(mass_matrix = _mass_matrix(f)),
                                     @nospecialize(sys = _system(f)), @nospecialize(jac_prototype = _jac_prototype(f))) =
-    ODEFunction(f, jac, mass_matrix, sys, jac_prototype)
+    ODEFunction(_called(f), jac === nothing ? nothing : _called(jac), mass_matrix, sys, jac_prototype)
 (f::ODEFunction)(du, u, p, t) = f.f(du, u, p, t)
+# the record takes any value that is called: one whose type does not declare that (a model of a package without traits) is held in
+# a callable that calls it, as a closure of the user's would. Its call is known when it runs, as that of any function given
+struct Called
+    f::Any
+end
+(c::Called)(a, u, p, t) = c.f(a, u, p, t)
+@implement Callable Called
+_called(@nospecialize(f)) = f isa Callable ? f : Called(f)
 # a callable type that is no `Function` joins `Callable` by its declaration (traits §9): `ODEProblem` takes it at
 # its `Callable` argument, as it takes a function
 @implement Callable ODEFunction{F,TJ,TMM} where {F,TJ,TMM}
@@ -89,30 +97,33 @@ _float(x) = x isa Floatable ? Float64(x) : throw(ArgumentError("a real number is
 # compiled for it; a box's function is boxed again at the core's trait, one type for every function; a plain
 # function (a record's) is boxed. The problem's state may be of another number than the `u0` given (`_state`), so the user's
 # function is asked at the signatures the solver calls it by
-_entered(k::Compiled, jk, u::Vector{T}, ts, p::P, sys, mm, jp, cbs) where {T <: StateNumber,P} =
+_entered(k::Compiled, jk::J, u::Vector{T}, ts, p::P, sys, mm, jp, cbs) where {T <: StateNumber,P,J} =
     _problem(Compiled(PartialFn(unwrap(k)::Callable{RHSSig{P,T},Nothing}, p)), jk, u, ts, p, sys, mm, jp, cbs)
-_entered(k::Callable, jk, u::Vector, ts, p, sys, mm, jp, cbs) = _boxed(_given(k), jk, u, ts, p, sys, mm, jp, cbs)
+_entered(k::Callable, jk::J, u::Vector, ts, p, sys, mm, jp, cbs) where {J} = _boxed(_unboxed(k), jk, u, ts, p, sys, mm, jp, cbs)
 # with the Jacobian by duals (a `Float64` state, no Jacobian given) the one function is seen at the duals too, so the box is at
 # both signatures (traits §7.7, §9)
 _boxed(f, jk::CoreNoJacobian, u::Vector{Float64}, ts, p::P, sys, mm, jp, cbs) where {P} =
     _problem(Dynamic{All{Callable{CoreRHSSig{Float64},Nothing}, Callable{CoreDualSig{DUAL_CHUNK},Nothing}}}(
                  PartialFn(f::All{Callable{RHSSig{P,Float64},Nothing}, Callable{DualSig{P,DUAL_CHUNK},Nothing}}, p)),
              jk, u, ts, p, sys, mm, jp, cbs)
-_boxed(f, jk, u::Vector{T}, ts, p::P, sys, mm, jp, cbs) where {T <: StateNumber,P} =
+_boxed(f, jk::J, u::Vector{T}, ts, p::P, sys, mm, jp, cbs) where {T <: StateNumber,P,J} =
     _problem(Dynamic{Callable{CoreRHSSig{T},Nothing}}(PartialFn(f::Callable{RHSSig{P,T},Nothing}, p)), jk, u, ts, p, sys, mm, jp, cbs)
 # a given Jacobian at the core's signature, in its form; without one, the library's `core_no_jacobian`
 _core_jacobian(::Nothing, p, u::Vector) = core_no_jacobian
 _core_jacobian(k::Compiled, p::P, u::Vector{T}) where {T <: StateNumber,P} = Compiled(PartialFn(unwrap(k)::Callable{JacSig{P,T},Nothing}, p))
-_core_jacobian(k::Callable, p, u::Vector) = _jacobian_box(_given(k), p, u)
+_core_jacobian(k::Callable, p, u::Vector) = _jacobian_box(_unboxed(k), p, u)
 _jacobian_box(f, p::P, ::Vector{T}) where {T <: StateNumber,P} =
     Dynamic{Callable{CoreJacSig{T},Nothing}}(PartialFn(f::Callable{JacSig{P,T},Nothing}, p))
+# (what a box holds, at no type: the method it goes to asks for the signature)
+_unboxed(k::Callable) = k isa Dynamic ? unwrap(k) : k
 _by_duals(::Vector{Float64}, ::CoreNoJacobian) = true
 _by_duals(::Vector, jk) = false
-# the problem, from its functions as it keeps them. The type's parameters are written out (traits §8.2): the
+# the problem, from its functions as it keeps them: their types are its own, so each has a type variable (Julia compiles no
+# method for a function that is only passed on). The type's parameters are written out (traits §8.2): the
 # constructor that infers them takes its functions at `Callable`'s default
-_problem(r, jk, u0::Vector{T}, tspan::Tuple{Float64,Float64}, p::P,
-         @nospecialize(sys), @nospecialize(mm), @nospecialize(jp), cbs::EnteredCallbacks{Vector{T},Float64,P}) where {T <: StateNumber,P} =
-    ODEProblem{T,P,typeof(r),typeof(jk)}(r, u0, tspan, p, jk, _by_duals(u0, jk), sys, _names(sys), mm, _is_identity(mm), jp, cbs)
+_problem(r::F, jk::J, u0::Vector{T}, tspan::Tuple{Float64,Float64}, p::P,
+         @nospecialize(sys), @nospecialize(mm), @nospecialize(jp), cbs::EnteredCallbacks{Vector{T},Float64,P}) where {T <: StateNumber,P,F,J} =
+    ODEProblem{T,P,F,J}(r, u0, tspan, p, jk, _by_duals(u0, jk), sys, _names(sys), mm, _is_identity(mm), jp, cbs)
 
 # The state as the problem keeps it: a state number's own type (`Float32` stays `Float32`), `Float64` for any other real
 # number; and the parameters' dual type, as SciML promotes `u0` for a gradient in `p`
