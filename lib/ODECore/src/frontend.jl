@@ -130,6 +130,7 @@ function _state(u0::AbstractVector, p)
     end
     return _promoted(u, p)
 end
+_state(u0::AbstractVector) = _state(u0, nothing)
 _promoted(u::Vector{Float64}, p::AbstractArray{D}) where {D <: DualNumber} = Vector{D}(u)
 _promoted(u::Vector, p) = u
 

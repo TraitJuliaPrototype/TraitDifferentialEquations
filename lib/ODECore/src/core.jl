@@ -74,6 +74,17 @@ end
 end
 "A number that carries derivatives: a `Float64` state takes the parameters' dual type, for a gradient in the parameters."
 @trait DualNumber <: WideNumber begin end
+# Base's numbers have these operations as `FloatLike`s too: the joint methods at a box or a wrapper known by both (traits §6.3)
+for K in (Dynamic, Compiled)
+    @eval Base.:-(a::$K{<:All{FloatLike, StateNumber}}, b::Float64) = unwrap(a) - b
+    for X in (StateNumber, WideNumber)
+        @eval Base.:+(a::$K{<:All{FloatLike, $X}}, h::Float64) = unwrap(a) + h
+        @eval Base.:*(a::$K{<:All{FloatLike, $X}}, h::Float64) = unwrap(a) * h
+        @eval Base.:/(a::$K{<:All{FloatLike, $X}}, h::Float64) = unwrap(a) / h
+    end
+    @eval Base.:+(h::Float64, a::$K{<:All{FloatLike, StateNumber}}) = h + unwrap(a)
+    @eval Base.:*(h::Float64, a::$K{<:All{FloatLike, StateNumber}}) = h * unwrap(a)
+end
 @implement StateNumber Float16 begin; primal(x) = Float64(x); end
 @implement StateNumber Float32 begin; primal(x) = Float64(x); end
 @implement WideNumber Float64 begin; primal(x) = x; end
@@ -550,6 +561,9 @@ The user's function partially evaluated, for a solver that picks its own dual ch
 (`unwrap`, traits reference §7.4); `nothing` where the function is compiled or a Jacobian was given.
 """
 rhs_function(prob::ODEProblem{T,P,F,J}) where {T,P,F,J} = F <: Dynamic && J === CoreNoJacobian ? unwrap(prob.f) : nothing
+# ForwardDiff declares nothing: what the Jacobian by duals takes from it, two assumptions (`assumptions(ODECore)` lists them, the tests ask them)
+_dual(x::Float64, ps::NTuple{N,Float64}) where {N} = @assume FDual{N}(x, ForwardDiff.Partials(ps))::FDual{N}
+_partial(d::FDual{N}, k::Int) where {N} = @assume ForwardDiff.partials(d, k)::Float64
 """
 The Jacobian by duals: one call of the right-hand side, seen at the library's duals of chunk `N`, per chunk of `N`
 columns. Its declared result reaches the callers compiled by facts, where the entry sees a function kept at
@@ -561,14 +575,14 @@ function _ad_jacobian!(fd::Callable{CoreDualSig{N},Nothing}, J::Matrix{Float64},
     dd = Vector{FDual{N}}(undef, n)
     for c0 in 1:N:n
         for j in 1:n
-            ud[j] = FDual{N}(u[j], ForwardDiff.Partials(ntuple(k -> j == c0 + k - 1 ? 1.0 : 0.0, Val(N))))
+            ud[j] = _dual(u[j], ntuple(k -> j == c0 + k - 1 ? 1.0 : 0.0, Val(N)))
         end
         fd(dd, ud, t)::Nothing
         for k in 1:N
             col = c0 + k - 1
             col > n && break
             for i in 1:n
-                J[i, col] = ForwardDiff.partials(dd[i], k)
+                J[i, col] = _partial(dd[i], k)
             end
         end
     end
@@ -806,26 +820,19 @@ _enter_callback!(e::EnteredCallbacks, cb::FunctionEventCallback) =
     _enter_callback!(e, ContinuousCallback(_given(cb.cond), _given(cb.aff), _given(cb.affneg); initialize = _given(cb.init)))
 _enter_callback!(e::EnteredCallbacks, cb::FunctionVectorEventCallback) =
     _enter_callback!(e, VectorContinuousCallback(_given(cb.cond), _given(cb.aff), cb.len; initialize = _given(cb.init)))
-# a callback of a type of its own, by its trait
+# a callback of a type of its own, by its trait: it goes to the vector of that trait, which takes a plain member, a box and a wrapper
+# alike. A value of `VectorEventCallback` is one of several conditions, whatever else it implements, and one of `EventCallback` a
+# continuous one; any other value is no callback here (the error's hint names the traits it is no member of)
 @unbounded _enter_callback!(e::EnteredCallbacks, cb) = _enter_member!(e, cb)
-# a callback value goes to the vector of its trait, which takes a plain member, a box and a wrapper alike; a value of
-# `VectorEventCallback` is one of several conditions, whatever else it implements, and one of `EventCallback` a continuous one;
-# any other value is no callback here, refused with the types it would need
 function _enter_member!(e::EnteredCallbacks{U,T,P}, cb)::Nothing where {U,T,P}
-    if cb isa VectorEventCallback{U,T,P}
-        push!(e.vector, cb)
-    elseif cb isa EventCallback{U,T,P}
-        push!(e.continuous, cb)
-    elseif cb isa Callback{U,T,P}
-        push!(e.discrete, cb)
-    else
-        throw(ArgumentError(string(
-            "a value of type ", typeof(cb), " is no callback at a state ", U, ", a time ", T, " and parameters ", P,
-            ": implement `Callback`, `EventCallback` or `VectorEventCallback` for it at these types, or pass a `DiscreteCallback`, a ",
-            "`ContinuousCallback` or a `VectorContinuousCallback`")))
-    end
-    return nothing
+    cb isa VectorEventCallback{U,T,P} && return _keep!(e.vector, cb)
+    cb isa EventCallback{U,T,P} && return _keep!(e.continuous, cb)
+    cb isa Callback{U,T,P} && return _keep!(e.discrete, cb)
+    throw(MethodError(_keep!, (e.discrete, cb)))
 end
+_keep!(cs::Vector{VectorEventCallback{U,T,P}}, cb::VectorEventCallback{U,T,P}) where {U,T,P} = (push!(cs, cb); nothing)
+_keep!(cs::Vector{EventCallback{U,T,P}}, cb::EventCallback{U,T,P}) where {U,T,P} = (push!(cs, cb); nothing)
+_keep!(cs::Vector{Callback{U,T,P}}, cb::Callback{U,T,P}) where {U,T,P} = (push!(cs, cb); nothing)
 "A function as it was given to a callback: a box's object (the box was made at the old signature), else the value."
 _given(k::Callable)::Callable = k isa Dynamic ? unwrap(k)::Callable : k
 
@@ -1101,8 +1108,8 @@ function getseries(s::All{Trajectory{U,Float64}, IndexProvider{Symbol}}, sym::Sy
     return T[state(s, k)[i] for k in eachindex(ts)]
 end
 "`sol.ps[:σ]`: the solution's parameters by name."
-struct ParamView{S <: All{ValueProvider, IndexProvider{Symbol}}}
-    s::S
+struct ParamView{T <: StateNumber,P}
+    s::ODESolution{T,P}
 end
 Base.getindex(v::ParamView, sym::Symbol) = getparam(v.s, sym)
 # the sugar, by the owner of the type (move 4: for scripts; trait code reads `getseries`, `getparam`)

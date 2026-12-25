@@ -22,6 +22,11 @@ type. Julia's floating-point numbers are; a package that solves at a number of i
     Base.:*(a::Interpolable, b::Self)::Self
     Base.convert(::Type{Self}, w::Float64)::Self
 end
+# Base's numbers have these operations as `FloatLike`s too: the joint methods at a box or a wrapper known by both (traits §6.3)
+for K in (Dynamic, Compiled)
+    @eval Base.:+(a::$K{<:All{FloatLike, Interpolable}}, b::Float64) = unwrap(a) + b
+    @eval Base.:*(a::$K{<:All{FloatLike, Interpolable}}, b::Float64) = unwrap(a) * b
+end
 @implement Interpolable Float16
 @implement Interpolable Float32
 @implement Interpolable Float64
@@ -81,11 +86,35 @@ struct DiffEqArray{E <: Interpolable}
         return new{E}(u, t)
     end
 end
-DiffEqArray(u::AbstractVector{<:AbstractVector{E}}, t::AbstractVector{<:Real}) where {E <: Interpolable} =
-    DiffEqArray{E}(Vector{E}[Vector{E}(x) for x in u], Vector{Float64}(t))
-# whole numbers are measured states too: read between at `Float64`
-DiffEqArray(u::AbstractVector{<:AbstractVector{<:Integer}}, t::AbstractVector{<:Real}) =
-    DiffEqArray{Float64}(Vector{Float64}[Vector{Float64}(x) for x in u], Vector{Float64}(t))
+# states and times from anywhere, copied by place: an `AbstractVector` says its length and its items
+function DiffEqArray(u::AbstractVector{<:AbstractVector{E}}, t::AbstractVector{<:Floatable}) where {E <: Interpolable}
+    us = Vector{Vector{E}}(undef, length(u))
+    for k in 1:length(u)
+        x = u[firstindex(u) + k - 1]
+        v = Vector{E}(undef, length(x))
+        for i in 1:length(x)
+            v[i] = x[firstindex(x) + i - 1]
+        end
+        us[k] = v
+    end
+    return DiffEqArray{E}(us, _floats(t))
+end
+# any other real numbers (whole ones are measured states too): read between at `Float64`
+function DiffEqArray(u::AbstractVector{<:AbstractVector}, t::AbstractVector{<:Floatable})
+    us = Vector{Vector{Float64}}(undef, length(u))
+    for k in 1:length(u)
+        us[k] = _floats(u[firstindex(u) + k - 1])
+    end
+    return DiffEqArray{Float64}(us, _floats(t))
+end
+function _floats(x::AbstractVector)
+    v = Vector{Float64}(undef, length(x))
+    for i in 1:length(x)
+        v[i] = _float(x[firstindex(x) + i - 1])
+    end
+    return v
+end
+_float(x) = x isa Floatable ? Float64(x) : throw(ArgumentError("a real number is needed, no value of another type"))
 @implement Trajectory{Vector{E},Float64} DiffEqArray{E} where {E <: Interpolable} begin
     times(s) = s.t
     state(s, k) = s.u[k]
