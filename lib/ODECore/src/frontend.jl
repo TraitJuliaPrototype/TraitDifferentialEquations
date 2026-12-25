@@ -104,16 +104,19 @@ _entered(k::Callable, jk::J, u::Vector, ts, p, sys, mm, jp, cbs) where {J} = _bo
 # both signatures (traits §7.7, §9)
 _boxed(f, jk::CoreNoJacobian, u::Vector{Float64}, ts, p::P, sys, mm, jp, cbs) where {P} =
     _problem(Dynamic{All{Callable{CoreRHSSig{Float64},Nothing}, Callable{CoreDualSig{DUAL_CHUNK},Nothing}}}(
-                 PartialFn(f::All{Callable{RHSSig{P,Float64},Nothing}, Callable{DualSig{P,DUAL_CHUNK},Nothing}}, p)),
+                 _partial(All{Callable{RHSSig{P,Float64},Nothing}, Callable{DualSig{P,DUAL_CHUNK},Nothing}}, f, p)),
              jk, u, ts, p, sys, mm, jp, cbs)
 _boxed(f, jk::J, u::Vector{T}, ts, p::P, sys, mm, jp, cbs) where {T <: StateNumber,P,J} =
-    _problem(Dynamic{Callable{CoreRHSSig{T},Nothing}}(PartialFn(f::Callable{RHSSig{P,T},Nothing}, p)), jk, u, ts, p, sys, mm, jp, cbs)
+    _problem(Dynamic{Callable{CoreRHSSig{T},Nothing}}(_partial(Callable{RHSSig{P,T},Nothing}, f, p)), jk, u, ts, p, sys, mm, jp, cbs)
 # a given Jacobian at the core's signature, in its form; without one, the library's `core_no_jacobian`
 _core_jacobian(::Nothing, p, u::Vector) = core_no_jacobian
 _core_jacobian(k::Compiled, p::P, u::Vector{T}) where {T <: StateNumber,P} = Compiled(PartialFn(unwrap(k)::Callable{JacSig{P,T},Nothing}, p))
 _core_jacobian(k::Callable, p, u::Vector) = _jacobian_box(_unboxed(k), p, u)
 _jacobian_box(f, p::P, ::Vector{T}) where {T <: StateNumber,P} =
-    Dynamic{Callable{CoreJacSig{T},Nothing}}(PartialFn(f::Callable{JacSig{P,T},Nothing}, p))
+    Dynamic{Callable{CoreJacSig{T},Nothing}}(_partial(Callable{JacSig{P,T},Nothing}, f, p))
+# The function asked at the signatures `S`, in a method of its own type: a build knows the functions a box can hold, each one's type, and
+# no type under two signatures (finding 922)
+_partial(::Type{S}, f::F, p::P) where {S,F,P} = PartialFn(f::S, p)
 # (what a box holds, at no type: the method it goes to asks for the signature)
 _unboxed(k::Callable) = k isa Dynamic ? unwrap(k) : k
 _by_duals(::Vector{Float64}, ::CoreNoJacobian) = true
