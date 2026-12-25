@@ -181,7 +181,6 @@ function step_interp!(i::Rodas5Integrator, out::Vector{Float64}, τ::Float64)
     return nothing
 end
 step_dt_reset!(i::Rodas5Integrator) = (i.dt_reset = true; nothing)
-@implement StepView{Vector{Float64},Float64} Rodas5Integrator{JC,M,L} where {JC,M,L}
 @implement CoreIntegrator{Vector{Float64},Float64} Rodas5Integrator{JC,M,L} where {JC,M,L} begin
     advance!(i) = rodas5_advance!(i)
     core_solution(i) = CoreSolution{Float64}(i.ts, i.us, _retcode(i), i.naccept, i.nreject, i.nf,

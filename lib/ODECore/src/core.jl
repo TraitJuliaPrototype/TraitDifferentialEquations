@@ -350,7 +350,7 @@ accepted step, with its events, saves and callbacks, and returns `false` when it
 the span, terminated, or a failure); `core_solution` is what it saved so far, with the return code. The same
 value is the callbacks' `StepView{U, T}`. Made by a steppable algorithm's `init_core` (`ODEStepper`).
 """
-@trait CoreIntegrator{U, T} begin
+@trait CoreIntegrator{U, T} <: StepView{U, T} begin
     advance!(i::CoreIntegrator{U, T})::Bool
     core_solution(i::CoreIntegrator{U, T})::CoreSolution
 end
@@ -407,14 +407,20 @@ mass matrix.
 _mass_matrix(x::HasMassMatrix) = mass_matrix(x)
 function _mass_matrix(x)
     x isa Function && return I
-    hasfield(typeof(x), :mass_matrix) && !_is_identity(getfield(x, :mass_matrix)) && _undeclared_mass_matrix(x)
+    _check_undeclared(Undeclared(x))
     return I
 end
+"A value whose type declares nothing, held at no type (mutable: nothing knows its field's), so that it is read by reflection."
+mutable struct Undeclared
+    x::Any
+end
+_check_undeclared(u::Undeclared) =
+    hasfield(typeof(u.x), :mass_matrix) && !_is_identity(getfield(u.x, :mass_matrix)) && _undeclared_mass_matrix(u.x)
 Base.@nospecializeinfer @noinline _undeclared_mass_matrix(@nospecialize(x)) = throw(ArgumentError(string(
     "a value of type ", nameof(typeof(x)), " has a property `mass_matrix` other than the identity but does not ",
     "implement `HasMassMatrix`: declare it (`@implement HasMassMatrix …`), so that the solvers see it")))
 "Whether a mass matrix is the identity: then the problem is an ODE."
-_is_identity(@nospecialize(M))::Bool = (M isa UniformScaling || M isa AbstractMatrix) && M == I
+_is_identity(@nospecialize(M))::Bool = (M isa UniformScaling || M isa AbstractMatrix) && (M == I) === true
 "The Jacobian prototype `x` carries (`HasJacobianPrototype`), or `nothing`."
 _jac_prototype(@nospecialize(x)) = nothing
 _jac_prototype(x::HasJacobianPrototype) = jac_prototype(x)
@@ -422,9 +428,8 @@ _jac_prototype(x::HasJacobianPrototype) = jac_prototype(x)
 _problem_callbacks(@nospecialize(x)) = nothing
 _problem_callbacks(x::HasCallbacks) = problem_callbacks(x)
 "A system's names, where it provides them (`IndexProvider{Symbol}`), kept `Dynamic`; else `nothing`."
-_names(@nospecialize(s)) = nothing
-# a system of another index type (`IndexProvider{I}`, open issue 118) has no names: its indices serve `getu`
-_names(s::IndexProvider{K}) where {K} = K === Symbol ? Dynamic{IndexProvider{Symbol}}(s) : nothing   # (`I` is LinearAlgebra's here)
+# (a system of another index type, `IndexProvider{I}`, open issue 118, has no names: its indices serve `getu`)
+_names(@nospecialize(s)) = s isa IndexProvider{Symbol} ? Dynamic{IndexProvider{Symbol}}(s) : nothing
 
 # --- the signatures of plain functions --------------------------------------------------------
 
@@ -1155,7 +1160,7 @@ it solves `M du/dt = f` for a mass matrix `M` other than the identity (default: 
 refuse such a problem for it).
 """
 @trait ODEAlgorithm begin
-    solve_core(a::ODEAlgorithm, m::CoreProblem, callbacks::StepCallbacks, opts::SolverOptions)::CoreSolution
+    solve_core(a::ODEAlgorithm, m::CoreProblem{T}, callbacks::StepCallbacks{Vector{T}, Float64}, opts::SolverOptions)::CoreSolution{T} where {T <: StateNumber}
     takes_mass_matrix(a::ODEAlgorithm)::Bool = false
 end
 
@@ -1165,7 +1170,7 @@ opts)` returns its integrator at the start of the span, a `CoreIntegrator{U, Flo
 for the state type `U`. A capability of the algorithm's type: `init` takes only these.
 """
 @trait ODEStepper <: ODEAlgorithm begin
-    init_core(a::ODEStepper, m::CoreProblem, callbacks::StepCallbacks, opts::SolverOptions)::Any
+    init_core(a::ODEStepper, m::CoreProblem{T}, callbacks::StepCallbacks{Vector{T}, Float64}, opts::SolverOptions)::CoreIntegrator{Vector{T}, Float64} where {T <: StateNumber}
 end
 
 "Run a solver's integrator to the end of its span (the solvers' `solve_core` by steps)."
@@ -1316,7 +1321,6 @@ step_interp!(i::Tsit5Integrator{T}, out::Vector{T}, τ::Float64) where {T} =
 "The last accepted step's stages: `kprev` is `f` at its start (`k1` is `f` at its end by then)."
 _stages(i::Tsit5Integrator) = (i.kprev, i.k2, i.k3, i.k4, i.k5, i.k6, i.k7)
 step_dt_reset!(i::Tsit5Integrator) = (i.dt_reset = true; nothing)
-@implement StepView{Vector{T},Float64} Tsit5Integrator{T,M} where {T,M}
 @implement CoreIntegrator{Vector{T},Float64} Tsit5Integrator{T,M} where {T,M} begin
     advance!(i) = tsit5_advance!(i)
     core_solution(i) = CoreSolution{T}(i.ts, i.us, _retcode(i), i.naccept, i.nreject, i.nf, _steps(i.dense))
@@ -1459,7 +1463,7 @@ function _all_callbacks(prob, given::EnteredCallbacks{U,T,P}) where {U,T,P}
 end
 "A problem's system names, as its solution and integrator keep them: TDE's own problem keeps them from its construction."
 _problem_names(prob::ODEProblem, @nospecialize(sys)) = getfield(prob, :names)
-_problem_names(prob, @nospecialize(sys)) = _names(sys)::Union{Nothing,Dynamic{IndexProvider{Symbol}}}
+_problem_names(prob, @nospecialize(sys)) = _names(sys)
 
 """
     solve_ode(prob, alg, callbacks, opts) -> ODESolution
@@ -1482,10 +1486,10 @@ saved at the start and wherever a callback calls `save_discretes!`.
     cbs = _all_callbacks(prob, callbacks)
     sys = _system(prob)
     names = _problem_names(prob, sys)
-    isempty(cbs) && return with_problem(solve_core(alg, m, StepCallbacks{Vector{T},Float64}(), opts)::CoreSolution{T}, prob, sys, names,
+    isempty(cbs) && return with_problem(solve_core(alg, m, StepCallbacks{Vector{T},Float64}(), opts), prob, sys, names,
                                         Float64[], P[])
     pi = param_integrator(prob.u0, prob.p, prob.tspan[1], sys, names, true)
-    return with_problem(solve_core(alg, m, adapt_callbacks!(pi, cbs), opts)::CoreSolution{T}, prob, sys, names, pi.pt, pi.pu)
+    return with_problem(solve_core(alg, m, adapt_callbacks!(pi, cbs), opts), prob, sys, names, pi.pt, pi.pu)
 end
 
 """
@@ -1507,10 +1511,10 @@ is `ParamIntegrator{Vector{T}, Float64, P}`, whatever the algorithm, the functio
     return attach!(pi, core, prob)
 end
 "The solver's integrator and the problem, in the outer layer's integrator."
-function attach!(pi::ParamIntegrator{U,T,P}, @nospecialize(core), @nospecialize(prob)) where {U,T,P}
+function attach!(pi::ParamIntegrator{U,T,P}, core::CoreIntegrator{U,T}, @nospecialize(prob)) where {U,T,P}
     pi.core = Dynamic{CoreIntegrator{U,T}}(core)
     pi.prob = prob
-    _sync_in!(pi, Dynamic{StepView{U,T}}(core))
+    _sync_in!(pi, core)
     return pi
 end
 
@@ -1561,12 +1565,12 @@ end
 # step-size control reads primal values, so a gradient follows the primal solve's steps. Callbacks take
 # `Float64` states. The driver is its integrator's `advance!`, one accepted step at a time: `solve` runs it
 # to the end, `init` returns it.
-@implement ODEAlgorithm Tsit5 begin
-    solve_core(a, m, callbacks, opts) = run_to_end!(tsit5_init(m, m.u0, m.tspan, callbacks, opts))
-end
-@implement ODEStepper Tsit5 begin
-    init_core(a, m, callbacks, opts) = tsit5_init(m, m.u0, m.tspan, callbacks, opts)
-end
+solve_core(a::Tsit5, m::CoreProblem{T}, callbacks::StepCallbacks{Vector{T},Float64}, opts::SolverOptions) where {T <: StateNumber} =
+    run_to_end!(tsit5_init(m, m.u0, m.tspan, callbacks, opts))
+init_core(a::Tsit5, m::CoreProblem{T}, callbacks::StepCallbacks{Vector{T},Float64}, opts::SolverOptions) where {T <: StateNumber} =
+    tsit5_init(m, m.u0, m.tspan, callbacks, opts)
+@implement ODEAlgorithm Tsit5
+@implement ODEStepper Tsit5
 
 """
 Tsit5's `init`: the integrator at `T` with its problem, the core's callbacks kept (their two vectors), the
@@ -1574,7 +1578,7 @@ times to stop at, the callbacks' `initialize`, `f(u0, t0)`, the first step's siz
 continuous callbacks' conditions at the start. Its type is `Tsit5Integrator{T, M}` whatever the callbacks and the
 parameters.
 """
-function tsit5_init(m::CoreProblem{T}, u0::Vector{T}, tspan::Tuple{Float64,Float64}, callbacks::StepCallbacks,
+function tsit5_init(m::CoreProblem{T}, u0::Vector{T}, tspan::Tuple{Float64,Float64}, callbacks::StepCallbacks{Vector{T},Float64},
                     opts::SolverOptions = DEFAULT_OPTIONS) where {T}
     t0, tf = tspan
     n = length(u0)
