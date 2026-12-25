@@ -158,3 +158,12 @@ end
     @test length(mods) == 6
     @test isempty(Test.detect_ambiguities(mods...; recursive = true))
 end
+
+# ForwardDiff declares nothing: what the library takes from it for the Jacobian by duals is assumed, and asked here at chunks 1 to 12 (it uses `DUAL_CHUNK`)
+@testset "TraitDifferentialEquations: what ODECore assumes of ForwardDiff" begin
+    C = TraitDifferentialEquations.ODECore
+    @test length(assumptions(C; own = true)) == 2
+    at = Dict(C._dual => [Tuple{Float64,NTuple{N,Float64}} for N in 1:12], C._partial => [Tuple{C.FDual{N},Int} for N in 1:12])
+    rows = filter(r -> r.sig !== nothing, check_assumptions(C; own = true, at).rows)
+    @test length(rows) >= 24 && all(r -> r.state === :holds, rows)
+end
