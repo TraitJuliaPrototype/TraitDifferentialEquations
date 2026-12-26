@@ -86,8 +86,8 @@ struct DiffEqArray{E <: Interpolable}
         return new{E}(u, t)
     end
 end
-# states and times from anywhere, copied by place: an `AbstractVector` says its length and its items
-function DiffEqArray(u::AbstractVector{<:AbstractVector{E}}, t::AbstractVector{<:Floatable}) where {E <: Interpolable}
+# states and times from anywhere, copied by place: an `Indexable` says its length and its items
+function DiffEqArray(u::Indexable{<:Indexable{E}}, t::Indexable{<:Floatable}) where {E <: Interpolable}
     us = Vector{Vector{E}}(undef, length(u))
     for k in 1:length(u)
         x = u[firstindex(u) + k - 1]
@@ -100,14 +100,14 @@ function DiffEqArray(u::AbstractVector{<:AbstractVector{E}}, t::AbstractVector{<
     return DiffEqArray{E}(us, _floats(t))
 end
 # any other real numbers (whole ones are measured states too): read between at `Float64`
-function DiffEqArray(u::AbstractVector{<:AbstractVector}, t::AbstractVector{<:Floatable})
+function DiffEqArray(u::Indexable{<:Indexable}, t::Indexable{<:Floatable})
     us = Vector{Vector{Float64}}(undef, length(u))
     for k in 1:length(u)
         us[k] = _floats(u[firstindex(u) + k - 1])
     end
     return DiffEqArray{Float64}(us, _floats(t))
 end
-function _floats(x::AbstractVector)
+function _floats(x::Indexable)
     v = Vector{Float64}(undef, length(x))
     for i in 1:length(x)
         v[i] = _float(x[firstindex(x) + i - 1])
@@ -134,7 +134,7 @@ The points `(t, u[i])` of a trajectory at its saved times, an n × 2 matrix, as 
 line's points (TraitMakie's `Positions`, `lines(points)`). Written against the trait: compiled once per state
 and time type, for every solver and model; once for a `Dynamic` trajectory.
 """
-function plotpoints(s::Trajectory{U,Float64}, i::Int) where {E <: Floatable,U <: Indexable{E}}
+function plotpoints(s::Trajectory{U,Float64}, i::Int)::Matrix{Float64} where {E <: Floatable,U <: Indexable{E}}
     ts = times(s)
     n = length(ts)
     out = Matrix{Float64}(undef, n, 2)
