@@ -3,7 +3,7 @@
 #   - a problem type that implements `rhs!` itself is the receiver type, so the solver compiles per
 #     problem type;
 #   - TDE's own `ODEProblem` keeps its function at parameters bounded by `Callable`: a plain function
-#     as a `Dynamic{Callable{…}}` (`Callable`'s default), so the solver compiles once per element and
+#     as a `Dynamic{Callable{…}}`, so the solver compiles once per element and
 #     parameter type, whatever the function; given as the wrapper, `compiled_for(f)`, the function's own
 #     type, and the solver compiles per function;
 #   - callbacks are entered at the problem's types where those are known (the problem's constructor, `solve`,
@@ -485,14 +485,23 @@ const CoreDualSig{N} = Tuple{Vector{FDual{N}},Vector{FDual{N}},Float64}
     PartialFn(f, p)
 
 A function of `(a, u, p, t)` partially evaluated on the parameters: `(a, u, t) -> f(a, u, p, t)`. The
-parameters' type stays in this record, which the solver core keeps at a signature without it.
+parameters' type stays in this record, which the solver core keeps at a signature without it. The user's function is called
+for its effect: what it returns is dropped here, in whichever form the solver keeps the record.
 """
 struct PartialFn{F,P}
     f::F
     p::P
 end
-(r::PartialFn)(a, u, t) = r.f(a, u, r.p, t)
+(r::PartialFn)(a, u, t) = (r.f(a, u, r.p, t); nothing)
 @implement Callable PartialFn{F,P} where {F,P}          # a callable type that is no `Function` (traits §9)
+"""
+    in_form(X, k, f)
+
+`f`, which the library makes of the value `k` its caller gave it, in the form the caller chose: compiled for its own type
+where `k` came by `compiled_for`, else dynamic at the trait `X` (as `default_dynamic` takes `k` itself).
+"""
+in_form(::Type{X}, k, f) where {X} = Dynamic{X}(f)
+in_form(::Type{X}, k::Compiled, f) where {X} = Compiled(f)
 "A problem type's own `rhs!`, partially evaluated on the problem (a problem that implements `ODEProblemTrait` itself)."
 struct ProblemRHS{M}
     m::M
@@ -519,7 +528,7 @@ has no parameter for `u`'s or `p`'s type; the problem has them). The problem kee
 partially evaluated on its parameters (`PartialFn(f, p)`, W-63), at a parameter bounded by `Callable`
 at a signature without the parameters, in the form the function was given (W-151): the wrapper,
 `Compiled(PartialFn(f, p))`, under `compiled_for(f)`, so the solver compiles per function; a box,
-`Dynamic{Callable{…}}`, otherwise (`Callable`'s default), so the solver compiles once per state type,
+`Dynamic{Callable{…}}`, otherwise, so the solver compiles once per state type,
 whatever the function and the parameters:
 - `f::F` at `CoreRHSSig{T}`;
 - `ad`: whether the Jacobian is by dual numbers (a `Float64` state, no Jacobian given): then `f` is seen
@@ -640,7 +649,7 @@ _rhs!(m::CoreProblem, du, u, t) = core_rhs!(m, du, u, t)
 The outer layer's step (W-63): the problem's functions partially evaluated on its parameters. TDE's
 `ODEProblem` keeps them so already (`PartialFn`): they pass in the form they are kept, a box or a wrapper
 (traits reference §7.4, §8). For a problem type that implements `ODEProblemTrait` itself, its
-`rhs!` and `jacobian!` partially evaluated on the problem, `Dynamic`.
+`rhs!` and `jacobian!` partially evaluated on the problem, dynamic unless the problem came by `compiled_for`.
 """
 function core_problem(prob::ODEProblem{T,P,F,J}) where {T,P,F,J}
     # a compiled function: the problem type is a member of the problem family, checked at its first use (traits §4.7)
@@ -649,13 +658,12 @@ function core_problem(prob::ODEProblem{T,P,F,J}) where {T,P,F,J}
 end
 "Nothing: the bound's first-use check of the problem type, as a member of the problem family."
 _member_checked(prob::ODEProblemTrait) = nothing
-# the problem's own `rhs!` and `jacobian!`, kept `Dynamic` at the core's signatures (traits §7.7), so the core's
-# type names neither the problem's type nor its parameters. Open on purpose (traits §7.3): it stores the problem in
+# the problem's own `rhs!` and `jacobian!`, dynamic at the core's signatures (traits §7.7), so the core's type names neither
+# the problem's type nor its parameters; compiled for it where its caller asked for that. Open on purpose (traits §7.3): it stores the problem in
 # records whose parameter takes its type
 @unbounded core_problem(prob::ODEProblemTrait{T,P}) where {T,P} =
-    CoreProblem{T,Dynamic{Callable{CoreRHSSig{T},Nothing}},Dynamic{Callable{CoreJacSig{T},Nothing}}}(
-        Dynamic{Callable{CoreRHSSig{T},Nothing}}(ProblemRHS(prob)), prob.u0, prob.tspan,
-        Dynamic{Callable{CoreJacSig{T},Nothing}}(ProblemJac(prob)), false)
+    CoreProblem(in_form(Callable{CoreRHSSig{T},Nothing}, prob, ProblemRHS(prob)), prob.u0, prob.tspan,
+                in_form(Callable{CoreJacSig{T},Nothing}, prob, ProblemJac(prob)), false)
 
 """
     DiscreteCallback(condition, affect!; initialize = no_initialize)
@@ -712,7 +720,7 @@ _affect(::Nothing) =
 
 """
 A discrete callback as the integrator keeps it: its functions at the problem's types, each in the form it was given
-(open issue 159): a plain function boxed at its signature by the constructor's forwarder (`Callable`'s default), so
+(open issue 159): a plain function boxed at its signature where it is entered (`_enter_callback!`), so
 one type serves every callback of plain functions; a function given as `compiled_for(f)` kept as the wrapper, so its
 calls are compiled for it.
 """
@@ -798,17 +806,19 @@ end
 enter_callbacks!(e::EnteredCallbacks, cb) = (_enter_callback!(e, cb); e)
 _enter_each!(e::EnteredCallbacks) = nothing
 _enter_each!(e::EnteredCallbacks, cb, cbs...) = (_enter_callback!(e, cb); _enter_each!(e, cbs...))
-# SciML's records: their functions, kept without a signature, asserted at the problem's, each in the form given (the
-# constructors' forwarders box a plain function, `Callable`'s default)
+# SciML's records: their functions, kept without a signature, taken at the problem's, each dynamic unless it came by
+# `compiled_for`
+_at_effect(::Type{S}, f::Callable) where {S} = default_dynamic(Callable{S,Nothing}, f)
 _enter_callback!(e::EnteredCallbacks{U,T,P}, cb::DiscreteCallback) where {U,T,P} =
-    (push!(e.discrete, FunctionCallback{U,T,P}(cb.condition::Callable{CondSig{U,T,P},Bool}, cb.affect!::Callable{AffectSig{U,T,P},Nothing},
-                                               cb.initialize::Callable{CondSig{U,T,P},Nothing})); nothing)
+    (push!(e.discrete, FunctionCallback{U,T,P}(default_dynamic(Callable{CondSig{U,T,P},Bool}, cb.condition),
+                                               _at_effect(AffectSig{U,T,P}, cb.affect!), _at_effect(CondSig{U,T,P}, cb.initialize))); nothing)
 _enter_callback!(e::EnteredCallbacks{U,T,P}, cb::ContinuousCallback) where {U,T,P} =
-    (push!(e.continuous, FunctionEventCallback{U,T,P}(cb.condition::Callable{CondSig{U,T,P},Float64}, cb.affect!::Callable{AffectSig{U,T,P},Nothing},
-                                                      cb.affect_neg!::Callable{AffectSig{U,T,P},Nothing}, cb.initialize::Callable{CondSig{U,T,P},Nothing})); nothing)
+    (push!(e.continuous, FunctionEventCallback{U,T,P}(default_dynamic(Callable{CondSig{U,T,P},Float64}, cb.condition),
+                                                      _at_effect(AffectSig{U,T,P}, cb.affect!), _at_effect(AffectSig{U,T,P}, cb.affect_neg!),
+                                                      _at_effect(CondSig{U,T,P}, cb.initialize))); nothing)
 _enter_callback!(e::EnteredCallbacks{U,T,P}, cb::VectorContinuousCallback) where {U,T,P} =
-    (push!(e.vector, FunctionVectorEventCallback{U,T,P}(cb.condition::Callable{VecCondSig{U,T,P},Nothing}, cb.affect!::Callable{VecAffectSig{U,T,P},Nothing},
-                                                        cb.len, cb.initialize::Callable{CondSig{U,T,P},Nothing})); nothing)
+    (push!(e.vector, FunctionVectorEventCallback{U,T,P}(_at_effect(VecCondSig{U,T,P}, cb.condition), _at_effect(VecAffectSig{U,T,P}, cb.affect!),
+                                                        cb.len, _at_effect(CondSig{U,T,P}, cb.initialize))); nothing)
 # SciML's records entered at other types: entered again from the functions they keep (a box's function; a
 # wrapper as it is), at the new types; at their own types, kept
 _enter_callback!(e::EnteredCallbacks{U,T,P}, cb::FunctionCallback{U,T,P}) where {U,T,P} = (push!(e.discrete, cb); nothing)

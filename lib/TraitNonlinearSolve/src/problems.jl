@@ -75,7 +75,7 @@ struct NLPartial{F,P}
     f::F
     p::P
 end
-(r::NLPartial)(a, u) = r.f(a, u, r.p)
+(r::NLPartial)(a, u) = (r.f(a, u, r.p); nothing)          # called for its effect, as `ODECore.PartialFn`
 @implement Callable NLPartial{F,P} where {F,P}          # a callable type that is no `Function` (traits §9)
 "An ODE right-hand side `f(du, u, p, t)` (or its Jacobian `jac(J, u, p, t)`) at a fixed time, partially evaluated on the parameters: `(a, u) -> f(a, u, p, t)`."
 struct AtTime{F,P}
@@ -83,7 +83,7 @@ struct AtTime{F,P}
     p::P
     t::Float64
 end
-(r::AtTime)(a, u) = r.f(a, u, r.p, r.t)
+(r::AtTime)(a, u) = (r.f(a, u, r.p, r.t); nothing)
 @implement Callable AtTime{F,P} where {F,P}          # a callable type that is no `Function` (traits §9)
 "A problem type's own right-hand side at a fixed time (a problem that implements `ODEProblemTrait`)."
 struct ProblemAtTime{M}
@@ -112,36 +112,27 @@ end
 @implement Callable ProblemNLJac{M} where {M}          # a callable type that is no `Function` (traits §9)
 "No Jacobian given: by the duals for a `Float64` state, by finite differences otherwise (never called)."
 nl_no_jacobian(J, u) = nothing
-# kept as the wrapper, a value of its own type, so that a problem's `J` names it and `nl_jacobian!` folds on it:
-# given plain, a struct's default outer constructor boxes it as `Callable`'s default (traits §7.8)
-const NL_NO_JACOBIAN = Compiled(nl_no_jacobian)
-const NLNoJacobian = typeof(NL_NO_JACOBIAN)
+const NLNoJacobian = typeof(nl_no_jacobian)
 
 # A user's function partially evaluated on what the problem fixes (`C(f, args...)`: `NLPartial(f, p)`, or `AtTime(f, p, t)`),
-# in the form it was given, as the ODE core does (`_core_function`): a box's function is boxed again at the solvers'
-# signatures, one type for every function; a wrapper wraps the partially evaluated function, so the solver is compiled for
-# it; a plain function (a record's) is boxed. The function is read from its kept form, `unwrap(k)`, known by its
-# signature (traits reference §7.4, §9): never at `Any`, so a closed build lists the functions it can be (§16).
+# as the ODE core does (`_entered`): dynamic at the solvers' signatures, one type for every function, unless its caller gave it
+# by `compiled_for`; then the solver is compiled for it.
 # With the Jacobian by duals (a `Float64` state, none given) the residual is also seen at the duals (§7.7, §9).
 _nl_trait(::Vector{Float64}, ::Nothing) = All{Callable{NLSig{Float64},Nothing}, Callable{NLDualSig{DUAL_CHUNK},Nothing}}
 _nl_trait(::Vector{T}, jac) where {T} = Callable{NLSig{T},Nothing}
-_nl_function(::Type{C}, args::Tuple, k::Compiled, jac, u::Vector) where {C} = Compiled(C(unwrap(k), args...))
-_nl_function(::Type{C}, args::Tuple, k::Dynamic, jac, u::Vector) where {C} = Dynamic{_nl_trait(u, jac)}(C(unwrap(k), args...))
-_nl_function(::Type{C}, args::Tuple, f, jac, u::Vector) where {C} = Dynamic{_nl_trait(u, jac)}(C(f, args...))
-# a given Jacobian at the solvers' signature, in its form; without one, the library's `NL_NO_JACOBIAN`
-_nl_jacobian(::Type{C}, args::Tuple, ::Nothing, u::Vector) where {C} = NL_NO_JACOBIAN
-_nl_jacobian(::Type{C}, args::Tuple, jac::Compiled, u::Vector) where {C} = Compiled(C(unwrap(jac), args...))
-_nl_jacobian(::Type{C}, args::Tuple, jac::Dynamic, u::Vector{T}) where {C,T} =
-    Dynamic{Callable{NLJacSig{T},Nothing}}(C(unwrap(jac), args...))
-_nl_jacobian(::Type{C}, args::Tuple, jac, u::Vector{T}) where {C,T} = Dynamic{Callable{NLJacSig{T},Nothing}}(C(jac, args...))
+_nl_function(::Type{C}, args::Tuple, k, jac, u::Vector) where {C} = in_form(_nl_trait(u, jac), k, C(_unboxed(k), args...))
+# a given Jacobian at the solvers' signature; without one, the library's `nl_no_jacobian`
+_nl_jacobian(::Type{C}, args::Tuple, ::Nothing, u::Vector) where {C} = nl_no_jacobian
+_nl_jacobian(::Type{C}, args::Tuple, jac, u::Vector{T}) where {C,T} =
+    in_form(Callable{NLJacSig{T},Nothing}, jac, C(_unboxed(jac), args...))
 
 """
     NonlinearProblem{T, P, F, J}
 
 TDE's own nonlinear problem, the canonical implementation of `NonlinearProblemTrait`: the residual partially
 evaluated on the parameters and kept at a parameter bounded by `Callable{NLSig{T}, Nothing}` (traits reference
-§7.4), so the solvers compile once per state type whatever the function and the parameters (`Dynamic`, the
-default); the initial guess; the parameters; the Jacobian (given, or the
+§7.4), so the solvers compile once per state type whatever the function and the parameters (dynamic, unless given
+by `compiled_for`); the initial guess; the parameters; the Jacobian (given, or the
 library's `nl_no_jacobian`, kept compiled, so `nl_jacobian!` folds on `J`); `ad`, whether the Jacobian is by the
 library's duals; and the function's optional properties, kept as given (the system object, a Jacobian prototype).
 Made by `NonlinearProblem(f, u0, p)` and `SteadyStateProblem(f, u0, p; t)`.
@@ -200,17 +191,17 @@ for the Jacobian; a Jacobian given in a `NonlinearFunction` at `(Matrix{T}, Vect
 optional properties (`HasSystem`, `HasJacobianPrototype`) are read here and kept.
 """
 # The front end is typed, as the ODE core's: the function is a trait argument of the constructor (traits §8.2), `Callable`
-# at `(Vector{T}, Vector{T}, P) -> Nothing`, whose default boxes a plain function; the problem keeps it in the form it was given.
-# Unbounded on purpose (§7.3): an adapter, it stores the function in the form it is given
-@unbounded function NonlinearProblem(f::Callable{NLRHSSig{P,T},Nothing}, u0::AbstractVector{T}, p::P) where {T,P}
+# at `(Vector{T}, Vector{T}, P) -> Nothing`; the problem takes it as dynamic, unless it came by `compiled_for`.
+# Unbounded on purpose (§7.3): an adapter, it stores the function
+@unbounded function NonlinearProblem(f::F, u0::AbstractVector{T}, p::P) where {T,P,F <: Callable{NLRHSSig{P,T},Nothing}}
     u = ODECore._state(u0)
-    return _nlproblem_of(NLPartial, (p,), f, unwrap(f), u)
+    return _nlproblem_of(NLPartial, (p,), f, _unboxed(f), u)
 end
-# without parameters: the kept form passed on
-NonlinearProblem(f::Callable{NLRHSSig{Nothing,T},Nothing}, u0::AbstractVector{T}) where {T} = NonlinearProblem(f, u0, nothing)
-# a function or a model in the form `k` it was given: its properties are the object's own
+# without parameters
+NonlinearProblem(f::F, u0::AbstractVector{T}) where {T,F <: Callable{NLRHSSig{Nothing,T},Nothing}} = NonlinearProblem(f, u0, nothing)
+# a function or a model `f`, given as `k`: its properties are the object's own
 _nlproblem_of(C, args::Tuple, k, f, u::Vector) =
-    _nlproblem(_nl_function(C, args, k, nothing, u), NL_NO_JACOBIAN, u, first(args), ODECore._system(f), ODECore._jac_prototype(f))
+    _nlproblem(_nl_function(C, args, k, nothing, u), nl_no_jacobian, u, first(args), ODECore._system(f), ODECore._jac_prototype(f))
 # SciML's records (a `Callable` by their declaration), as a whole: their functions in the forms the record holds them
 _nlproblem_of(C, args::Tuple, k, f::NonlinearFunction, u::Vector) =
     _nlproblem(_nl_function(C, args, f.f, f.jac, u), _nl_jacobian(C, args, f.jac, u), u, first(args), f.sys, f.jac_prototype)
@@ -227,20 +218,23 @@ a `NonlinearProblem` (SteadyStateDiffEq's `SSRootfind`: any `NonlinearAlgorithm`
 an `ODEFunction` is taken at `t`; the function's properties as `NonlinearProblem` reads them. From a problem of any
 type that implements `ODEProblemTrait`: its `rhs!` and `jacobian!` at `t`, its guess and parameters.
 """
-@unbounded function SteadyStateProblem(f::Callable{RHSSig{P,T},Nothing}, u0::AbstractVector{T}, p::P; t::Real = Inf) where {T,P}
+@unbounded function SteadyStateProblem(f::F, u0::AbstractVector{T}, p::P; t::Real = Inf) where {T,P,F <: Callable{RHSSig{P,T},Nothing}}
     u = ODECore._state(u0)
-    return _nlproblem_of(AtTime, (p, Float64(t)), f, unwrap(f), u)
+    return _nlproblem_of(AtTime, (p, Float64(t)), f, _unboxed(f), u)
 end
-SteadyStateProblem(f::Callable{RHSSig{Nothing,T},Nothing}, u0::AbstractVector{T}; t::Real = Inf) where {T} =
+SteadyStateProblem(f::F, u0::AbstractVector{T}; t::Real = Inf) where {T,F <: Callable{RHSSig{Nothing,T},Nothing}} =
     SteadyStateProblem(f, u0, nothing; t)
 # the problem's properties read before it enters the bound (a trait object is passed on only where its trait is expected)
 Base.@nospecializeinfer SteadyStateProblem(@nospecialize(prob); t::Real = Inf) =
     _steady(prob, Float64(t), ODECore._system(prob), ODECore._jac_prototype(prob))
 _steady(prob::ODEProblemTrait{T,P}, t::Float64, @nospecialize(sys), @nospecialize(jp)) where {T,P} =
-    NonlinearProblem(ProblemAtTime(prob, t), prob.u0, prob.p, ProblemJacAtTime(prob, t), false, sys, jp)
+    NonlinearProblem(in_form(Callable{NLSig{T},Nothing}, _chosen(prob), ProblemAtTime(prob, t)), prob.u0, prob.p,
+                     in_form(Callable{NLJacSig{T},Nothing}, _chosen(prob), ProblemJacAtTime(prob, t)), false, sys, jp)
+# what the caller's choice of form shows in: the problem itself, or the function the ODE package's own problem keeps
+_chosen(prob) = prob
+_chosen(prob::ODEProblem) = getfield(prob, :f)
 
-# the problem from its functions as it keeps them. The type's parameters are written out (traits §8.2): the constructor that
-# infers them takes its functions at `Callable`'s default. The Jacobian is by duals for a `Float64` state with none given
+# the problem from its functions as it keeps them. The Jacobian is by duals for a `Float64` state with none given
 _nlproblem(r, jk, u0::Vector{T}, p::P, @nospecialize(sys), @nospecialize(jp)) where {T,P} =
     NonlinearProblem{T,P,typeof(r),typeof(jk)}(r, u0, p, jk, T === Float64 && jk isa NLNoJacobian, sys, jp)
 
@@ -270,14 +264,17 @@ _residual!(m::NLCoreProblem, r, u) = nl_residual!(m, r, u)
     nl_core(prob) -> NLCoreProblem
 
 The outer layer's step: TDE's `NonlinearProblem` keeps its functions partially evaluated already; they pass as
-kept. A problem type that implements `NonlinearProblemTrait` itself: its `residual!` and `nl_jacobian!`, `Dynamic`.
+kept. A problem type that implements `NonlinearProblemTrait` itself: its `residual!` and `nl_jacobian!`, dynamic
+unless the problem came by `compiled_for`.
 """
 function nl_core(prob::NonlinearProblem{T,P,F,J}) where {T,P,F,J}
     F <: Dynamic || _member_checked(prob)     # a compiled function: the type checked as a member of the family
     return NLCoreProblem(prob.f, prob.u0, prob.jac, prob.ad)
 end
 _member_checked(prob::NonlinearProblemTrait) = nothing
-nl_core(prob::NonlinearProblemTrait) = NLCoreProblem(ProblemResidual(prob), prob.u0, ProblemNLJac(prob), false)
+nl_core(prob::NonlinearProblemTrait{T,P}) where {T,P} =
+    NLCoreProblem(in_form(Callable{NLSig{T},Nothing}, prob, ProblemResidual(prob)), prob.u0,
+                  in_form(Callable{NLJacSig{T},Nothing}, prob, ProblemNLJac(prob)), false)
 
 "A solve's counts (SciML's `sol.stats`): iterations, residual and Jacobian evaluations, factorizations."
 struct NLStats

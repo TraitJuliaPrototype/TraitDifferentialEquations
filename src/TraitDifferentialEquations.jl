@@ -124,7 +124,8 @@ function _gradient_sig(@nospecialize(loss), p::Vector{Float64}, ::Val{N}) where 
     Tg = ForwardDiff.Tag{Sig{Tuple{Vector{Float64}},Float64},Float64}
     D = ForwardDiff.Dual{Tg,Float64,N}
     # the loss as a dynamic call at its dual signature: ForwardDiff's driver compiles once per (N, signature)
-    f = Dynamic{Callable{Tuple{Vector{D}},D}}(loss)
+    # (`compiled_for(loss)` compiles it for the loss)
+    f = default_dynamic(Callable{Tuple{Vector{D}},D}, loss)
     cfg = ForwardDiff.GradientConfig(f, p, ForwardDiff.Chunk{N}(), Tg())
     return ForwardDiff.gradient(f, p, cfg, Val(false))      # the tag check off: the tag is the signature's
 end

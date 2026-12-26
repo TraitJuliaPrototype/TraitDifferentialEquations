@@ -95,9 +95,8 @@ Enter the core's function `k` at the duals of chunk `N`, in its form: a box's fu
 signature (a box is called at its own signatures only, traits reference §7.7); a wrapper as it is, called as the
 function is (§7.6). Never at `Any`: the function is known by its signature, so a closed build lists what it can be.
 """
-dual_jacobian(k::Dynamic, n::Int, ::Val{N}) where {N} =
-    _dual_jacobian(Dynamic{Callable{CoreDualSig{N},Nothing}}(unwrap(k)), n, Val(N))
-dual_jacobian(k::Compiled, n::Int, ::Val{N}) where {N} = _dual_jacobian(k, n, Val(N))
+dual_jacobian(k::Union{Dynamic,Compiled}, n::Int, ::Val{N}) where {N} =
+    _dual_jacobian(in_form(Callable{CoreDualSig{N},Nothing}, k, unwrap(k)), n, Val(N))
 _dual_jacobian(fd, n::Int, ::Val{N}) where {N} = DualJacobian(fd, Vector{FDual{N}}(undef, n), Vector{FDual{N}}(undef, n))
 
 """

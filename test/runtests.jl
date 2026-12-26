@@ -114,6 +114,7 @@ end
 
 include("routea.jl")
 include("compiledcall.jl")
+include("entries.jl")
 include("w34.jl")
 include("w34_move2.jl")
 include("r2.jl")

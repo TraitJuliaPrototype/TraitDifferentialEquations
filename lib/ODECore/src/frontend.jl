@@ -11,8 +11,7 @@ object, a Jacobian prototype. Each defaults to what `f` carries (`HasMassMatrix`
 `HasJacobianPrototype`; the identity, `nothing`, `nothing` otherwise), so `ODEFunction(model)` keeps a
 callable model's properties. A plain record: it has no parameter for the state's or the parameters'
 type, so it keeps the functions as given; `ODEProblem` enters them at its bounded parameters, where those
-types are known, in the form the record holds them: a plain function boxed, `Callable`'s default, a wrapper
-kept (open issue 159). It is callable as `f` is (SciML's is), and carries its properties (it implements the
+types are known, in the form the record holds them: a plain function boxed, a wrapper kept (open issue 159). It is callable as `f` is (SciML's is), and carries its properties (it implements the
 three traits).
 """
 struct ODEFunction{F,TJ,TMM}
@@ -54,8 +53,8 @@ end
 A problem in SciML's form: `f(du, u, p, t)` in place, an initial state, a time span, parameters.
 The state keeps its element type (`Float32` stays `Float32`), or takes the parameters' dual type
 for a gradient in `p`, as SciML promotes it. The function is a trait argument of this
-constructor, `Callable` at `(Vector{T}, Vector{T}, P, Float64) -> Nothing` (traits §8.2), whose default
-erases: a plain function is boxed, `Dynamic{Callable{…}}`, so the solver's code is compiled once per state and
+constructor, `Callable` at `(Vector{T}, Vector{T}, P, Float64) -> Nothing` (traits §8.2), and the problem
+takes it as dynamic: a plain function is boxed, `Dynamic{Callable{…}}`, so the solver's code is compiled once per state and
 parameter type, never per function; `ODEProblem(compiled_for(f), …)` passes the wrapper, so the solver is
 compiled for the function, with `f` inferred into it. The problem keeps it partially evaluated on the parameters,
 in the form it was given. A Jacobian given in an `ODEFunction` is entered at `(Matrix{T}, Vector{T}, P, Float64) ->
@@ -71,14 +70,15 @@ callbacks given (one, a tuple or a vector) are entered at the problem's types an
 # so a program that makes a problem and solves it is fully typed (traits §14). What is compiled once is decided by
 # the value: a box, `Dynamic{Callable{…}}`, one type for every function; a wrapper, `Compiled{…}`, the function's type.
 
-# the constructor with a trait argument (traits §8.2): the definition makes the method at the kept forms and the
-# forwarder that boxes a plain function (W-160); the signature's variables come from `u0` and `p`. Unbounded on purpose (§7.3):
-# an adapter, it stores the function in the form it is given
-@unbounded function ODEProblem(f::Callable{RHSSig{P,T},Nothing}, u0::AbstractVector{T}, tspan, p::P; callback = nothing) where {T,P}
-    return _problem_of(f, unwrap(f), _state(u0, p), _span(tspan), p, callback)
-end
-# without parameters: the kept form passed on
-ODEProblem(f::Callable{RHSSig{Nothing,T},Nothing}, u0::AbstractVector{T}, tspan; callback = nothing) where {T} =
+# the constructor with a trait argument (traits §8.2): the function's signature is checked where it enters, its variables from
+# `u0` and `p`, and it is taken as dynamic unless its caller gave it by `compiled_for`. It is typed by a variable of its own,
+# as the model it may be is asked for its properties. Unbounded on purpose (§7.3): an adapter, it stores the function in the form it is given
+@unbounded ODEProblem(f::F, u0::AbstractVector{T}, tspan, p::P; callback = nothing) where {T,P,F <: Callable{RHSSig{P,T},Nothing}} =
+    _ode_problem(default_dynamic(Callable{RHSSig{P,T},Nothing}, f), u0, tspan, p, callback)
+@unbounded _ode_problem(f::Callable, u0::AbstractVector, tspan, p, callback) =
+    _problem_of(f, unwrap(f), _state(u0, p), _span(tspan), p, callback)
+# without parameters
+ODEProblem(f::F, u0::AbstractVector{T}, tspan; callback = nothing) where {T,F <: Callable{RHSSig{Nothing,T},Nothing}} =
     ODEProblem(f, u0, tspan, nothing; callback)
 # a function or a model in the form `k` it was given (a box, a wrapper): its properties are the object's own
 _problem_of(k, f, u::Vector{T}, ts::Tuple{Float64,Float64}, p::P, callback) where {T <: StateNumber,P} =
@@ -117,13 +117,12 @@ _jacobian_box(f, p::P, ::Vector{T}) where {T <: StateNumber,P} =
 # The function asked at the signatures `S`, in a method of its own type: a build knows the functions a box can hold, each one's type, and
 # no type under two signatures (finding 922)
 _partial(::Type{S}, f::F, p::P) where {S,F,P} = PartialFn(f::S, p)
-# (what a box holds, at no type: the method it goes to asks for the signature)
-_unboxed(k::Callable) = k isa Dynamic ? unwrap(k) : k
+# (what a kept form holds, at no type: the method it goes to asks for the signature)
+_unboxed(k) = k isa Union{Dynamic,Compiled} ? unwrap(k) : k
 _by_duals(::Vector{Float64}, ::CoreNoJacobian) = true
 _by_duals(::Vector, jk) = false
 # the problem, from its functions as it keeps them: their types are its own, so each has a type variable (Julia compiles no
-# method for a function that is only passed on). The type's parameters are written out (traits §8.2): the
-# constructor that infers them takes its functions at `Callable`'s default
+# method for a function that is only passed on)
 _problem(r::F, jk::J, u0::Vector{T}, tspan::Tuple{Float64,Float64}, p::P,
          @nospecialize(sys), @nospecialize(mm), @nospecialize(jp), cbs::EnteredCallbacks{Vector{T},Float64,P}) where {T <: StateNumber,P,F,J} =
     ODEProblem{T,P,F,J}(r, u0, tspan, p, jk, _by_duals(u0, jk), sys, _names(sys), mm, _is_identity(mm), jp, cbs)

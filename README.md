@@ -22,9 +22,9 @@ Beside them:
 
 ## How it uses the design
 
-- **The user's function is erased by default.** `ODEProblem(f, u0, tspan, p)` boxes a plain function, `Dynamic{Callable{…}}`, so the solver is compiled once per state and parameter type. `ODEProblem(compiled_for(f), …)` passes the wrapper, and the solver is compiled for `f`. The problem keeps the form given; so do the callbacks' records (`lib/ODECore/src/frontend.jl`, `src/core.jl`).
+- **The user's function is dynamic unless its caller says otherwise.** `ODEProblem(f, u0, tspan, p)` boxes a plain function, `Dynamic{Callable{…}}`, so the solver is compiled once per state and parameter type. `ODEProblem(compiled_for(f), …)` passes the wrapper, and the solver is compiled for `f`. The problem keeps the form given; so do the callbacks' records (`lib/ODECore/src/frontend.jl`, `src/core.jl`).
 - **Boxes where code is compiled once:** a callback sees the integrator as a `Dynamic{IntegratorView{U, T, P}}`; the step callbacks see a `Dynamic{StepView}`; the integrator keeps its core as a `Dynamic{CoreIntegrator}`; a problem's names are a `Dynamic{IndexProvider{Symbol}}`.
-- `IndexProvider` erases by default (`@default_dynamic`, `lib/TraitIndexing`).
+- `getu` takes a system as dynamic at its entry (`default_dynamic`, `lib/TraitIndexing`): compiled per index type, not per system.
 - **Storage keeps the form given:** a solution holds its solver's steps as the solver made them, a plain member in a field typed by `Interpolant`; `Rodas5(linsolve = ls)` keeps its linear solver as given, so the solver is compiled per linear solver, or once for every linear solver with the box `Dynamic{LinearSolver}(ls)`.
 
 ## Running

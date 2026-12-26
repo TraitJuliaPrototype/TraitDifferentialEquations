@@ -17,7 +17,7 @@ module TraitNonlinearSolve
 using TraitWorld
 @trait_module
 using ODECore
-using ODECore: LinearSolver, linfactor, DenseLU, FDual, DUAL_CHUNK, HasSystem, HasJacobianPrototype, getsystem,
+using ODECore: ODEProblem, in_form, _unboxed, LinearSolver, linfactor, DenseLU, FDual, DUAL_CHUNK, HasSystem, HasJacobianPrototype, getsystem,
                ODEFunction, ODEProblemTrait
 import ODECore: system, jac_prototype
 import ForwardDiff

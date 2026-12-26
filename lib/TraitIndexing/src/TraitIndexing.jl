@@ -8,8 +8,7 @@ Symbolic access as traits (SciML's move 4, E-160; open issue 118): a stand-in fo
 - `ValueProvider{U, P}`: a state's, the parameters' and the time's values; `SeriesProvider{U, P}`: those values at
   saved times.
 - `getu(x, idx)`: the getter of `idx`, read through the system `x` carries, from any value or series provider.
-The getters `getstate` and `getparam` by name are written once against the traits, so they are compiled per
-index shape, not per provider. `SymbolCache` is SciML's record of names.
+The getters `getstate` and `getparam` by name are written once against the traits. `SymbolCache` is SciML's record of names.
 """
 module TraitIndexing
 using TraitWorld
@@ -30,7 +29,6 @@ NetworkDynamics' `VIndex`/`EIndex` and vectors of them):
 `I` may be abstract or a union: an index is taken where it is an `I`.
 """
 @trait IndexProvider{I} begin
-    @default_dynamic
     variable_index(ip::IndexProvider{I}, idx::I)::Union{Nothing,Int}
     parameter_index(ip::IndexProvider{I}, idx::I)::Union{Nothing,Int}
     observed(ip::IndexProvider{I}, idx::I)::Union{Nothing,Callable} = nothing
@@ -130,7 +128,8 @@ The getter of index `idx` in system `sys` (an `IndexProvider{I}`): a function `g
 or a parameter's by its position; otherwise the system's `observed` getter. A vector of indices that is not
 itself an `I` gives the vector of its indices' values.
 """
-function getter(ip::IndexProvider{I}, idx) where {I}
+getter(ip::IndexProvider{I}, idx) where {I} = _getter(default_dynamic(IndexProvider{I}, ip), idx)     # compiled per index type, not per system
+function _getter(ip::IndexProvider{I}, idx) where {I}
     idx isa I || return _getter_other(ip, idx)
     i = variable_index(ip, idx)
     i === nothing || return StateGetter(i)
@@ -144,7 +143,7 @@ function _getter_other(ip::IndexProvider{I}, idx) where {I}
     if idx isa AbstractVector
         gs = Callable[]                  # a loop, not a comprehension: a closure would capture `ip` (traits §7.3)
         for i in idx
-            push!(gs, getter(ip, i))
+            push!(gs, _getter(ip, i))
         end
         return VectorGetter(gs)
     end
